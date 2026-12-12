@@ -52,20 +52,33 @@ export default {
           return html(await renderStatus(env));
         case '/login':
           return html(loginPage());
-        case '/api/qr':
+        case '/api/qr': {
           if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+          const denyQr = adminGuard(request, env);
+          if (denyQr) return denyQr;
           return handleQrGen(env, type);
+        }
         case '/api/qr/status':
           return handleQrStatus(request, env, type);
-        case '/api/checkin':
+        case '/api/auth':
+          return handleAuth(request, env);
+        case '/api/checkin': {
           if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+          const denyCheckin = adminGuard(request, env);
+          if (denyCheckin) return denyCheckin;
           return handleManualCheckin(request, env, type);
+        }
         case '/api/state':
           return json({ state: await getState(env.KG_KV, type) });
-        case '/api/accounts':
+        case '/api/accounts': {
           if (request.method === 'GET') return handleAccountsList(env, type);
-          if (request.method === 'DELETE') return handleAccountDelete(request, env, type);
+          if (request.method === 'DELETE') {
+            const denyDel = adminGuard(request, env);
+            if (denyDel) return denyDel;
+            return handleAccountDelete(request, env, type);
+          }
           return json({ ok: false, error: 'method not allowed' }, 405);
+        }
         case '/api/svip/status':
           return handleSvipStatus(env);
         case '/api/coin/status':
@@ -688,4 +701,28 @@ function json(obj, status = 200) {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
+}
+
+/* ─────────────── 管理密钥门禁 ───────────────
+ * 只保护「会改变状态」的接口（删账号 / 触发签到 / 生成登录码），
+ * 只读接口（state、svip/status、coin/status）保持公开，日报工作流不受影响。
+ * 未配置 env.ADMIN_KEY 时整个门禁关闭，行为与改动前一致。
+ */
+function adminKeyOf(env) {
+  return String(env.ADMIN_KEY || '').trim();
+}
+
+function adminGuard(request, env) {
+  const need = adminKeyOf(env);
+  if (!need) return null;                       // 未配置 → 不启用
+  const got = String(request.headers.get('x-admin-key') || '').trim();
+  if (got === need) return null;                // 密钥正确 → 放行
+  return json({ ok: false, error: '需要管理密钥（ADMIN_KEY），请在页面提示框中输入' }, 401);
+}
+
+function handleAuth(request, env) {
+  const need = adminKeyOf(env);
+  if (!need) return json({ required: false, ok: true });
+  const got = String(request.headers.get('x-admin-key') || '').trim();
+  return json({ required: true, ok: got === need });
 }

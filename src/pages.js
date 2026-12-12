@@ -35,6 +35,32 @@ function fmtNum(n) {
   return v.toLocaleString('en-US');
 }
 
+/* ─────────────── 管理密钥（ADMIN_KEY）前端辅助 ─────────────── */
+// 敏感接口（删除账号 / 触发签到 / 生成登录码）需要带上 x-admin-key。
+// 未在服务端配置 ADMIN_KEY 时，这些请求照常放行，行为与改动前完全一致。
+const ADMIN_HELPER = `
+var ADMIN_KEY = localStorage.getItem('kg_admin_key') || '';
+function adminHeaders(extra) {
+  var h = {};
+  if (extra) { for (var k in extra) h[k] = extra[k]; }
+  if (ADMIN_KEY) h['x-admin-key'] = ADMIN_KEY;
+  return h;
+}
+function adminFetch(url, opts) {
+  opts = opts || {};
+  opts.headers = adminHeaders(opts.headers);
+  return fetch(url, opts).then(function (resp) {
+    if (resp.status !== 401) return resp;
+    var input = prompt('该操作需要管理密钥（ADMIN_KEY），请输入：');
+    if (!input) return resp;
+    ADMIN_KEY = input.trim();
+    try { localStorage.setItem('kg_admin_key', ADMIN_KEY); } catch (e) {}
+    opts.headers = adminHeaders(opts.headers);
+    return fetch(url, opts);
+  });
+}
+`;
+
 /* ─────────────── 状态页 ─────────────── */
 
 export function statusPage({
@@ -695,7 +721,7 @@ td.gain{color:#6ee7b7}
   </p>
 </div>
 
-<script>
+<script>${ADMIN_HELPER}
 var termEl = document.getElementById('terminal');
 var logEl = document.getElementById('log');
 
@@ -726,7 +752,7 @@ document.querySelectorAll('[data-del]').forEach(function (btn) {
     this.disabled = true;
     this.textContent = '删除中...';
     try {
-      var resp = await fetch('/api/accounts?type=' + kind, {
+      var resp = await adminFetch('/api/accounts?type=' + kind, {
         method: 'DELETE',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ id: id })
@@ -753,7 +779,7 @@ document.querySelectorAll('[data-run]').forEach(function (btn) {
       ? '触发豪华 VIP 领取 + 金币任务（约 1-3 分钟）...'
       : '触发概念版签到（多账号约需 1-4 分钟）...');
     try {
-      var resp = await fetch('/api/checkin?type=' + type, {
+      var resp = await adminFetch('/api/checkin?type=' + type, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: '{}'
@@ -909,7 +935,7 @@ body::after{content:"";position:fixed;inset:0;z-index:0;pointer-events:none;back
 
   <p class="foot"><span>KG AUTO · CLOUDFLARE WORKERS</span><span>·</span><a href="/">返回状态页</a></p>
 </div>
-<script>
+<script>${ADMIN_HELPER}
 function initCard(type, appName) {
   var box = document.getElementById('qrbox-' + type);
   var statusEl = document.getElementById('status-' + type);
@@ -935,7 +961,7 @@ function initCard(type, appName) {
     box.innerHTML = '<span class="placeholder">生成中...</span>';
     setStatus('正在向酷狗申请二维码...', 'muted');
     try {
-      var resp = await fetch('/api/qr?type=' + type, { method: 'POST' });
+      var resp = await adminFetch('/api/qr?type=' + type, { method: 'POST' });
       var data = await resp.json();
       if (!data.ok) throw new Error(data.error || '生成失败');
       currentKey = data.key;
