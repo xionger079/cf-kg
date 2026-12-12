@@ -741,10 +741,60 @@ td.gain{color:#6ee7b7}
 var termEl = document.getElementById('terminal');
 var logEl = document.getElementById('log');
 
+// ── 运行日志持久化 ──
+// 每次执行的日志存到本机浏览器 localStorage，刷新后自动恢复并展开；
+// 每段带北京时间戳，超过 3 天的自动清理，最多保留最近 30 段。
+var LOG_KEY = 'kg_run_log_v1';
+var LOG_TTL = 3 * 24 * 60 * 60 * 1000;
+var logsArr = [];
+var currentSeg = null;
+
+function fmtLogTs(ts) {
+  var d = new Date(ts + 8 * 3600 * 1000);
+  var p = function (n) { return String(n).padStart(2, '0'); };
+  return p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()) + ' ' +
+    p(d.getUTCHours()) + ':' + p(d.getUTCMinutes()) + ':' + p(d.getUTCSeconds()) + ' CST';
+}
+function logHeader(ts) { return '========== ' + fmtLogTs(ts) + ' =========='; }
+
+function loadLogs() {
+  try {
+    var raw = localStorage.getItem(LOG_KEY);
+    var arr = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(arr)) arr = [];
+    var now = Date.now();
+    return arr.filter(function (x) {
+      return x && typeof x.ts === 'number' && typeof x.text === 'string' &&
+        x.ts <= now + 60000 && (now - x.ts) <= LOG_TTL;
+    });
+  } catch (e) { return []; }
+}
+function saveLogs(arr) {
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(arr.slice(-30))); } catch (e) {}
+}
+function renderAllLogs() {
+  return logsArr.map(function (x) {
+    return logHeader(x.ts) + '\\n' + x.text.replace(/\\n$/, '');
+  }).join('\\n\\n');
+}
+
+// 页面加载即恢复上次日志（含清理过期段），并展开终端、滚动到底
+logsArr = loadLogs();
+saveLogs(logsArr);
+if (logsArr.length) {
+  logEl.textContent = renderAllLogs();
+  termEl.classList.add('show');
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
 function appendLog(text) {
   termEl.classList.add('show');
   logEl.textContent += text + '\\n';
   logEl.scrollTop = logEl.scrollHeight;
+  if (currentSeg) {
+    currentSeg.text += text + '\\n';
+    saveLogs(logsArr);
+  }
 }
 
 document.getElementById('refreshBtn').onclick = function () { location.reload(); };
@@ -821,8 +871,13 @@ document.querySelectorAll('[data-run]').forEach(function (btn) {
     var type = this.dataset.run;
     var others = document.querySelectorAll('[data-run]');
     others.forEach(function (b) { b.disabled = true; });
+    // 新建一段日志（不清空历史），实时写入本地存储
+    currentSeg = { ts: Date.now(), text: '' };
+    logsArr.push(currentSeg);
+    if (logsArr.length > 30) { logsArr = logsArr.slice(-30); }
+    saveLogs(logsArr);
     termEl.classList.add('show');
-    logEl.textContent = '';
+    logEl.textContent += (logEl.textContent ? '\\n\\n' : '') + logHeader(currentSeg.ts) + '\\n';
     appendLog(type === 'std'
       ? '触发豪华 VIP 领取 + 金币任务（约 1-3 分钟）...'
       : '触发概念版签到（多账号约需 1-4 分钟）...');
@@ -843,7 +898,7 @@ document.querySelectorAll('[data-run]').forEach(function (btn) {
         if (chunk.done) break;
         appendLog(decoder.decode(chunk.value, { stream: true }));
       }
-      appendLog('--- 完成，3 秒后刷新状态 ---');
+      appendLog('--- 完成（日志已保存，刷新后仍在），3 秒后刷新状态 ---');
       setTimeout(function () { location.reload(); }, 3000);
     } catch (e) {
       appendLog('请求失败: ' + e.message);
