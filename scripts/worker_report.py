@@ -84,7 +84,16 @@ def build(base):
         balance = pick(results, "balance", 0) or 0
         today = pick(results, "todayCoins", 0) or 0
         days = pick(results, "exchangeDays", 0) or 0
+        chest = pick(results, "chestTimes", 0) or 0
+        meals = pick(results, "mealTimes", 0) or 0
         lines.append(f"**金币**：余额 {balance}，今日 +{today}，兑换 {days} 天")
+        # 每 10 分钟的宝箱/餐补任务不单独推送，这里用一行体现它还活着
+        lines.append(f"**宝箱/餐补**：开箱 {chest} 次，餐补 {meals} 次")
+        if chest == 0 and today == 0:
+            lines.append(
+                "⚠️ **异常**：今日开箱 0 次且金币无增长，"
+                "每 10 分钟的任务可能没在跑（去 Cloudflare 看 Worker 日志）"
+            )
     except Exception as exc:  # noqa: BLE001
         lines.append(f"**金币**：❌ 读取失败（{exc}）")
 

@@ -463,5 +463,8 @@ export async function coinQuery(user, state) {
     todayCoins: Number(st.coins || 0),
     exchangeDays: Number(st.exchange?.days || 0),
     orders: st.exchange?.orders || [],
+    // 每 10 分钟的宝箱 / 餐补任务留下的痕迹（日报用来展示，不必单独推送）
+    chestTimes: Number(st.chest || 0),
+    mealTimes: Array.isArray(st.meals) ? st.meals.length : 0,
   };
 }
