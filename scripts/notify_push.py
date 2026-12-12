@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""命令行推送封装 —— 供 workflow 的告警/汇总步骤调用
+
+用法：
+    python scripts/notify_push.py --title "标题" --content "正文"
+    python scripts/notify_push.py --title "标题" --content-file /tmp/report.md
+"""
+import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from SendNotify import push  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--title", required=True)
+    ap.add_argument("--content", default="")
+    ap.add_argument("--content-file", default=None)
+    args = ap.parse_args()
+
+    content = args.content
+    if args.content_file:
+        try:
+            with open(args.content_file, encoding="utf-8") as f:
+                content = f.read()
+        except OSError as exc:
+            content = f"（读取内容文件失败：{exc}）"
+
+    return 0 if push(args.title, content) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,45 @@
+# ============================================================================
+# 仓库保活 —— 防止定时任务被 GitHub 自动停掉
+#
+# 背景：公开仓库如果连续 60 天没有任何提交活动，GitHub 会自动禁用该仓库下所有
+# 定时（schedule）工作流，而且不报错、不通知，只是悄悄不跑了。
+# 本工作流每月 1 号写一个心跳文件并提交，制造一次活动，从而把定时任务续命。
+#
+# 时间：UTC 03:00 每月 1 日 = 北京 11:00
+# 注意：本工作流自身也是 schedule，但因为每月都会产生提交，不会触发 60 天规则。
+# ============================================================================
+
+name: 仓库保活
+
+on:
+  schedule:
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  touch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 写入心跳
+        run: |
+          printf '最后保活：%s\n' "$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S')" > .keepalive
+          cat .keepalive
+
+      - name: 提交
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .keepalive
+          if git diff --cached --quiet; then
+            echo "内容无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 保活心跳 $(TZ=Asia/Shanghai date '+%Y-%m-%d')"
+          git push

@@ -80,6 +80,8 @@ jobs:
           KGGNB: ${{ secrets.KGGNB }}
           # 手动触发选的档位 优先；否则用仓库变量 KGGNB_TARGET；都没有则 1w（保守默认）
           KGGNB_TARGET: ${{ github.event.inputs.target || vars.KGGNB_TARGET || '1w' }}
+          # 企业微信群机器人 Webhook —— 脚本跑完会自动推送汇总（scripts/SendNotify.py）
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
         run: |
           MODE="${{ github.event.inputs.mode || 'full' }}"
           echo "档位: $KGGNB_TARGET   模式: $MODE"
@@ -89,3 +91,16 @@ jobs:
             info) ARGS+=(--info) ;;
           esac
           python scripts/kgcoin.py "${ARGS[@]}"
+
+      # 失败才推，正常结束时 kgcoin.py 自己会发汇总，不重复打扰
+      - name: 失败告警
+        if: failure()
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python scripts/notify_push.py \
+            --title "❌ 酷狗金币任务失败" \
+            --content "**时间**：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')（北京）
+          **档位**：${{ github.event.inputs.target || vars.KGGNB_TARGET || '1w' }}　**模式**：${{ github.event.inputs.mode || 'full' }}
+          **常见原因**：KGGNB 未配置，或酷狗 token 已失效（需重新扫码）
+          [查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"

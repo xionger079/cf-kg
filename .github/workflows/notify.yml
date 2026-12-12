@@ -1,0 +1,55 @@
+# ============================================================================
+# VIP 签到日报 —— 拉 Cloudflare Worker 的状态，推企业微信群
+#
+# 为什么单独建一个：Worker 侧（kgcheckin）本身没有通知能力，它只会把当天结果
+# 写进 KV，再由 /api/state 等接口吐出来。这里每天定时去读一次，汇总成一条消息。
+#
+# 前置：仓库 Secret  WECOM_WEBHOOK  = 企业微信群机器人 Webhook 地址
+# 可选：仓库 Variable WORKER_URL     = 自定义 Worker 地址（默认用下面这个）
+#
+# 时间：UTC 18:50 = 北京 02:50，等 02:40 的「金币批次 B + 兑换」跑完再汇总
+# ============================================================================
+
+name: VIP 签到日报
+
+on:
+  schedule:
+    - cron: "50 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 生成并推送日报
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          WORKER_URL: ${{ vars.WORKER_URL || 'https://kgcheckin.qfml671092945.workers.dev' }}
+        run: |
+          python scripts/worker_report.py --out /tmp/report.md
+          python scripts/notify_push.py \
+            --title "✅ 酷狗 VIP 签到日报" \
+            --content-file /tmp/report.md
+
+      - name: 失败告警
+        if: failure()
+        env:
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+        run: |
+          python scripts/notify_push.py \
+            --title "⚠️ 酷狗 VIP 日报读取失败" \
+            --content "**时间**：$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')（北京）
+          Worker 状态接口读不到，可能是 workers.dev 网络问题，或 Worker 被暂停。
+          [查看运行日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
