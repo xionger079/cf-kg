@@ -46,6 +46,19 @@ function adminHeaders(extra) {
   if (ADMIN_KEY) h['x-admin-key'] = ADMIN_KEY;
   return h;
 }
+function adminSaveKey(v) {
+  ADMIN_KEY = String(v || '').trim();
+  try {
+    if (ADMIN_KEY) localStorage.setItem('kg_admin_key', ADMIN_KEY);
+    else localStorage.removeItem('kg_admin_key');
+  } catch (e) {}
+}
+// 校验本机保存的密钥是否被服务端接受：{required:是否开了门禁, ok:是否通过}
+function adminCheck() {
+  return fetch('/api/auth', { headers: adminHeaders() })
+    .then(function (r) { return r.json(); })
+    .catch(function () { return { required: false, ok: true }; });
+}
 function adminFetch(url, opts) {
   opts = opts || {};
   opts.headers = adminHeaders(opts.headers);
@@ -399,6 +412,7 @@ td.gain{color:#6ee7b7}
 .btn.orange:hover{filter:brightness(1.12);transform:translateY(-1px)}
 .btn.ghost{background:rgba(120,170,255,.06);border-color:rgba(120,170,255,.22);color:#cfe0f7}
 .btn.ghost:hover{background:rgba(120,170,255,.13);border-color:rgba(120,170,255,.42)}
+.btn.on{border-color:rgba(34,211,238,.55);color:#67e8f9;background:rgba(34,211,238,.12)}
 .btn.danger{background:rgba(251,113,133,.06);border-color:rgba(251,113,133,.3);color:#fda4af}
 .btn.danger:hover{background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.55)}
 .btn.sm{padding:6px 12px;font-size:12px;border-radius:8px}
@@ -481,6 +495,7 @@ td.gain{color:#6ee7b7}
       <span class="live"><i></i>AUTO ONLINE</span>
       <span class="clock" id="clock">--:--:-- CST</span>
       <a class="btn ghost" href="/login">扫码登录</a>
+      <button class="btn ghost" id="keyBtn" title="管理密钥（ADMIN_KEY）：设置 / 更换 / 清除本机保存的值">密钥</button>
       <button class="btn ghost" id="refreshBtn">刷新状态</button>
     </div>
   </header>
@@ -732,6 +747,38 @@ function appendLog(text) {
 }
 
 document.getElementById('refreshBtn').onclick = function () { location.reload(); };
+
+// ── 密钥（ADMIN_KEY）管理：设置 / 更换 / 清除 ──
+var keyBtn = document.getElementById('keyBtn');
+function paintKeyBtn() {
+  if (!keyBtn) return;
+  keyBtn.textContent = ADMIN_KEY ? '密钥 · 已设置' : '密钥';
+  keyBtn.classList.toggle('on', !!ADMIN_KEY);
+}
+paintKeyBtn();
+if (keyBtn) {
+  keyBtn.onclick = function () {
+    var tip = ADMIN_KEY
+      ? '输入新的管理密钥（留空并确定 = 清除本机保存的值）：'
+      : '输入管理密钥（ADMIN_KEY），只需一次，之后本机自动携带：';
+    var input = prompt(tip, '');
+    if (input === null) return;
+    adminSaveKey(input);
+    paintKeyBtn();
+    if (!ADMIN_KEY) { alert('已清除本机保存的密钥，敏感操作会再次要求输入。'); return; }
+    adminCheck().then(function (d) {
+      if (d && d.required && d.ok) alert('密钥校验通过，已保存在本机浏览器。');
+      else if (d && d.required) { alert('密钥不正确（服务端返回 401），请重新输入。'); }
+      else alert('服务端未启用密钥门禁，本次输入已保存但不会生效。');
+    });
+  };
+}
+adminCheck().then(function (d) {
+  if (d && d.required && ADMIN_KEY && !d.ok) {
+    keyBtn && keyBtn.classList.remove('on');
+    if (keyBtn) keyBtn.textContent = '密钥 · 已失效';
+  }
+});
 
 function tickClock() {
   var el = document.getElementById('clock');

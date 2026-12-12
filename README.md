@@ -194,9 +194,39 @@ npx wrangler deploy --dry-run --outdir standalone
 | `/api/accounts?type=concept\|std` | DELETE | 删除账号，body `{"id": "<列表返回的 id>"}` |
 | `/api/svip/status` | GET | 只读查询豪华 VIP 进度（不产生领取动作） |
 | `/api/coin/status` | GET | 只读查询金币余额、今日收益、兑换天数 |
+| `/api/auth` | GET | 校验请求头里的 `x-admin-key` 是否正确，返回 `{required, ok}` |
+| `/api/test-notify` | POST | 自检企业微信推送通道（需密钥） |
 | `/probe` | GET | `node:crypto` 可用性探针（md5 / aes / rsa） |
 
 > `type` 省略时默认 `concept`。二维码记录里会写入归属类型，用错 APP 扫另一张卡会提示「类型不匹配」，避免串号。
+>
+> 带「需密钥」标记的接口（`POST /api/qr`、`POST /api/checkin`、`DELETE /api/accounts`、`POST /api/test-notify`）
+> 需要请求头 `x-admin-key`，未配置或密钥错误一律 401；只读接口保持公开，日报脚本不受影响。
+
+### 管理密钥（ADMIN_KEY）
+
+密钥是**普通环境变量式的共享密钥**，不是账号密码、也不走登录流程：
+
+- **永久有效**：Cloudflare Secrets 没有过期时间，不轮换就一直有效（除非删掉或重新 `secret put` 覆盖）。
+- **固定值**：部署时写入一个固定字符串，所有请求比对的都是这同一个值，不是每次请求随机生成、也没有时效签名。
+- **随机来源**：值由你自己（或部署者）随机生成，形如 `kg-` + 20 位随机字符；想换成好记的也可以，改完立即生效。
+
+写入 / 更换（值不会回显，Cloudflare 侧只写不可读，丢了只能重设）：
+
+```bash
+cd cf-kg
+printf 'kg-你的新密钥' | npx wrangler secret put ADMIN_KEY   # 覆盖即生效，无需 redeploy
+npx wrangler secret delete ADMIN_KEY                          # 删除 = 门禁整体关闭
+```
+
+获取 / 使用：
+
+1. 打开状态页，右上角点「密钥」，粘贴值 → 校验通过后存在浏览器 localStorage（`kg_admin_key`），之后本机所有敏感操作自动携带，换浏览器 / 清缓存需重输一次。
+2. 脚本或 curl 调用：`curl -H 'x-admin-key: kg-...' -X POST 'https://<worker>/api/checkin?type=std'`。
+3. 忘了密钥：`wrangler secret put ADMIN_KEY` 覆盖一个新值即可（旧值立即失效，无需改代码）。
+
+> 安全边界：这是给单人自用设计的轻量门禁，防止别人随手调你的删号 / 签到接口，不是多用户权限系统。
+> 密钥存在浏览器 localStorage，公用电脑上用完点「密钥」清空。
 
 ---
 
