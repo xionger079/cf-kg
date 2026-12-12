@@ -20,6 +20,8 @@ def main():
     ap.add_argument("--title", required=True)
     ap.add_argument("--content", default="")
     ap.add_argument("--content-file", default=None)
+    ap.add_argument("--center", action="store_true", help="标题用全角空格补白，模拟居中")
+    ap.add_argument("--center-pad", type=int, default=2, help="两侧各加几个全角空格（默认 2）")
     args = ap.parse_args()
 
     content = args.content
@@ -35,7 +37,7 @@ def main():
         (os.environ.get(k) or "").strip()
         for k in ("WECOM_WEBHOOK", "QYWX_WEBHOOK", "WEBHOOK_URL")
     )
-    ok = push(args.title, content)
+    ok = push(args.title, content, center=args.center, center_pad=args.center_pad)
     if not configured:
         return 0
     return 0 if ok else 1

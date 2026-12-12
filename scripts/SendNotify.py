@@ -43,16 +43,30 @@ def _truncate(text, limit=MAX_BYTES):
     return ""
 
 
-def push(title, content=""):
-    """发送 markdown 消息，返回是否成功。任何异常都不外抛，避免拖垮主任务。"""
+def center_title(title, pad=2):
+    """企业微信 markdown 没有 align 语法，用全角空格（U+3000，不会被当成代码块缩进）
+    在标题两侧各补 pad 个，模拟居中。
+
+    pad 就是空格个数，直接调这个数最直观：偏左就加大，偏右就减小。
+    """
+    pad = max(0, int(pad))
+    return "\u3000" * pad + title + "\u3000" * pad
+
+
+def push(title, content="", center=False, center_pad=2):
+    """发送 markdown 消息，返回是否成功。任何异常都不外抛，避免拖垮主任务。
+
+    center=True 时把标题用全角空格补白，视觉上居中。
+    """
     url = _webhook()
     if not url:
         print("📮 未配置 WECOM_WEBHOOK，跳过推送", flush=True)
         return False
 
+    head = center_title(title, center_pad) if center else title
     body = {
         "msgtype": "markdown",
-        "markdown": {"content": _truncate(f"### {title}\n{content}".strip())},
+        "markdown": {"content": _truncate(f"### {head}\n{content}".strip())},
     }
     req = urllib.request.Request(
         url,

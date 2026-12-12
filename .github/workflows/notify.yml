@@ -40,7 +40,8 @@ jobs:
         run: |
           python scripts/worker_report.py --out /tmp/report.md
           python scripts/notify_push.py \
-            --title "✅ 酷狗 VIP 签到日报" \
+            --title "✦ 酷狗 VIP 签到日报 ✦" \
+            --center \
             --content-file /tmp/report.md
 
       - name: 失败告警

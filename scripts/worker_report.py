@@ -68,11 +68,7 @@ def build(base):
         done = pick(results, "done", 0) or 0
         mx = pick(results, "max", 5) or 5
         status = pick(results, "exchangeStatus", 0) or 0
-        order = pick(results, "orderNo", "") or ""
-        if status:
-            tail = f"，已兑换 1 天（{order}）" if order else "，已兑换 1 天"
-        else:
-            tail = "，今日未兑换"
+        tail = "，已兑换 1 天" if status else "，今日未兑换"
         lines.append(f"**豪华 VIP**：{done}/{mx} 档{tail}")
     except Exception as exc:  # noqa: BLE001
         lines.append(f"**豪华 VIP**：❌ 读取失败（{exc}）")
