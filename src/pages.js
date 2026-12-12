@@ -43,7 +43,8 @@ var ADMIN_KEY = localStorage.getItem('kg_admin_key') || '';
 function adminHeaders(extra) {
   var h = {};
   if (extra) { for (var k in extra) h[k] = extra[k]; }
-  if (ADMIN_KEY) h['x-admin-key'] = ADMIN_KEY;
+  // 请求头只能是 ASCII，中文密钥（如「暮秋」）必须编码后发送，服务端会解码还原
+  if (ADMIN_KEY) h['x-admin-key'] = encodeURIComponent(ADMIN_KEY);
   return h;
 }
 function adminSaveKey(v) {

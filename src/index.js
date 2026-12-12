@@ -740,19 +740,32 @@ function adminKeyOf(env) {
   return String(env.ADMIN_KEY || '').trim();
 }
 
+/**
+ * 取请求头里的密钥并还原成原文。
+ * HTTP 头只允许 ASCII，中文密钥（如「暮秋」）在浏览器里必须先 encodeURIComponent，
+ * 所以这里解一次百分号编码，让「暮秋」和「%E6%9A%AE%E7%A7%8B」两种写法都认。
+ */
+function headerKey(request) {
+  const raw = String(request.headers.get('x-admin-key') || '').trim();
+  if (!raw || !raw.includes('%')) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 function adminGuard(request, env) {
   const need = adminKeyOf(env);
   if (!need) return null;                       // 未配置 → 不启用
-  const got = String(request.headers.get('x-admin-key') || '').trim();
-  if (got === need) return null;                // 密钥正确 → 放行
+  if (headerKey(request) === need) return null; // 密钥正确 → 放行
   return json({ ok: false, error: '需要管理密钥（ADMIN_KEY），请在页面提示框中输入' }, 401);
 }
 
 function handleAuth(request, env) {
   const need = adminKeyOf(env);
   if (!need) return json({ required: false, ok: true });
-  const got = String(request.headers.get('x-admin-key') || '').trim();
-  return json({ required: true, ok: got === need });
+  return json({ required: true, ok: headerKey(request) === need });
 }
 
 /* ─────────────── 企业微信推送 ───────────────
