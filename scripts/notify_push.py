@@ -30,7 +30,15 @@ def main():
         except OSError as exc:
             content = f"（读取内容文件失败：{exc}）"
 
-    return 0 if push(args.title, content) else 1
+    # 未配置 Webhook 属于「没打算推」，不算运行失败，避免每天飘红
+    configured = any(
+        (os.environ.get(k) or "").strip()
+        for k in ("WECOM_WEBHOOK", "QYWX_WEBHOOK", "WEBHOOK_URL")
+    )
+    ok = push(args.title, content)
+    if not configured:
+        return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
