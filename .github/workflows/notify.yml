@@ -33,16 +33,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: 生成并推送日报
+      - name: 生成并推送日报（模板卡片）
         env:
           WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          # 抓数据用 https（GitHub 服务器能连 workers.dev）
           WORKER_URL: ${{ vars.WORKER_URL || 'https://kgcheckin.qfml671092945.workers.dev' }}
+          # 卡片里给人点的地址用 http（手机网络连不上 workers.dev 的 https）
+          WORKER_LINK: ${{ vars.WORKER_LINK || 'http://kgcheckin.qfml671092945.workers.dev' }}
         run: |
-          python scripts/worker_report.py --out /tmp/report.md
-          python scripts/notify_push.py \
-            --title "✦ 酷狗 VIP 签到日报 ✦" \
-            --center \
-            --content-file /tmp/report.md
+          python scripts/worker_report.py --format card --title "酷狗 VIP 签到日报"
 
       - name: 失败告警
         if: failure()

@@ -86,6 +86,48 @@ def push(title, content="", center=False, center_pad=2):
     return False
 
 
+def push_card(title, rows, url="", desc="", source="KG AUTO"):
+    """企业微信模板卡片（text_notice）
+
+    相比 markdown 的优势：标题由卡片布局渲染，天然居中，不受行首空白被折叠的影响。
+    rows 是 [(键, 值), ...]，最多 6 条；url 给了就生成「打开控制台」跳转。
+    """
+    hook = _webhook()
+    if not hook:
+        print("📮 未配置 WECOM_WEBHOOK，跳过推送", flush=True)
+        return False
+
+    card = {
+        "card_type": "text_notice",
+        "source": {"desc": source, "desc_color": 1},
+        "main_title": {"title": title[:26], "desc": desc},
+        "horizontal_content_list": [
+            {"keyname": str(k)[:20], "value": str(v)[:30]} for k, v in list(rows)[:6]
+        ],
+    }
+    if url:
+        card["jump_list"] = [{"type": 1, "url": url, "title": "打开控制台"}]
+        card["card_action"] = {"type": 1, "url": url}
+
+    req = urllib.request.Request(
+        hook,
+        data=json.dumps({"msgtype": "template_card", "template_card": card},
+                        ensure_ascii=False).encode("utf-8"),
+        method="POST",
+    )
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            result = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+        if result.get("errcode", 0) == 0:
+            print(f"📮 已推送模板卡片：{title}", flush=True)
+            return True
+        print(f"📮 卡片推送被拒绝：{result}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"📮 卡片推送异常：{exc}", flush=True)
+    return False
+
+
 # kgcoin.py 会按这个顺序找函数，三个名字都指向同一个实现
 sendNotify = push
 send_push_notification = push
