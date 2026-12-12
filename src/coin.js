@@ -289,7 +289,7 @@ export async function runChest(users, log = () => {}, opts = {}) {
   const state = ensureCoinDay(opts.state, date);
   const budget = opts.budget || makeBudget(12);
   const now = Math.floor(Date.now() / 1000);
-  const summary = { date, chest: 0, meals: 0 };
+  const summary = { date, chest: 0, meals: 0, chestEvents: [] };
 
   for (const user of users) {
     const nick = displayName(user);
@@ -312,6 +312,7 @@ export async function runChest(users, log = () => {}, opts = {}) {
             st.chest = Number(st.chest || 0) + 1;
             st.coins = Number(st.coins || 0) + r.coins;
             summary.chest += r.coins;
+            summary.chestEvents.push({ nick, coins: Number(r.coins) });
             log(`[宝箱] ${nick} +${r.coins}（今日第 ${st.chest} 次）`);
           } else if (r.errcode !== 50028) {
             // 50028 = 未到时间，下一轮再来

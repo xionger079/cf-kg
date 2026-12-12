@@ -62,6 +62,19 @@ export default {
           return handleQrStatus(request, env, type);
         case '/api/auth':
           return handleAuth(request, env);
+        case '/api/test-notify': {
+          // 自检：确认 WECOM_WEBHOOK 配好、推送通道可用（需管理密钥）
+          if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+          const denyNotify = adminGuard(request, env);
+          if (denyNotify) return denyNotify;
+          const hhmm = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+          const sent = await notifyWecom(
+            env,
+            '🔔 通知自检',
+            `Worker 推送通道正常\n\n北京时间 ${hhmm}`
+          );
+          return json({ ok: sent, configured: Boolean(String(env.WECOM_WEBHOOK || '').trim()) });
+        }
         case '/api/checkin': {
           if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
           const denyCheckin = adminGuard(request, env);
@@ -252,6 +265,21 @@ async function runChestCron(env) {
 
   await saveCoinState(env.KG_KV, coinState, listKind);
   if (chest.chest || chest.meals) push(`[汇总] 宝箱 +${chest.chest}，餐补 +${chest.meals}`);
+
+  // 只推「高价值宝箱」，且一轮 cron 内合并成一条，避免每 10 分钟刷屏。
+  // 阈值可用环境变量 CHEST_ALERT_MIN 调整（默认 800），设为 0 或不配 Webhook 即关闭。
+  const threshold = Number(env.CHEST_ALERT_MIN ?? 800);
+  const hits = (chest.chestEvents || []).filter((e) => e.coins >= threshold);
+  if (threshold > 0 && hits.length) {
+    const total = hits.reduce((sum, e) => sum + e.coins, 0);
+    const lines = hits.map((e) => `- ${e.nick} 开出 **${e.coins}** 金币`).join('\n');
+    const hhmm = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(11, 16);
+    await notifyWecom(
+      env,
+      `🎁 高价值宝箱（≥${threshold}）`,
+      `${lines}\n\n合计 **+${total}** 金币 · 北京时间 ${hhmm}`
+    );
+  }
 }
 
 /**
@@ -725,4 +753,29 @@ function handleAuth(request, env) {
   if (!need) return json({ required: false, ok: true });
   const got = String(request.headers.get('x-admin-key') || '').trim();
   return json({ required: true, ok: got === need });
+}
+
+/* ─────────────── 企业微信推送 ───────────────
+ * Worker 本身没有通知能力，这里只做最薄的一层：拿到 env.WECOM_WEBHOOK 就 POST 一条
+ * markdown。没配就静默跳过。放在任务最后调用，推送失败不影响签到结果。
+ */
+async function notifyWecom(env, title, content) {
+  const url = String(env.WECOM_WEBHOOK || '').trim();
+  if (!url) return false;
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        msgtype: 'markdown',
+        markdown: { content: `### ${title}\n${content}`.slice(0, 4000) },
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (data.errcode !== 0) console.error('wecom notify rejected:', data);
+    return data.errcode === 0;
+  } catch (e) {
+    console.error('wecom notify failed:', e?.message || e);
+    return false;
+  }
 }
