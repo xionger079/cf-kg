@@ -25,7 +25,7 @@ const CRON_CONCEPT = '10 17 * * *'; // 北京 01:10 —— 概念 VIP
 const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档 + 金币批次 A
 const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 金币批次 B + 兑换
 const CRON_CHEST = '*/10 * * * *'; // 每 10 分钟 —— 宝箱 + 餐补
-const CRON_REPORT = '50 18 * * *'; // 北京 02:50 —— 签到日报推送（原 GitHub Actions notify.yml，fork 仓库 cron 不可靠，搬进 Worker）
+const CRON_REPORT = '0 0 * * *'; // 北京 08:00 —— 签到日报推送（原 GitHub Actions notify.yml，fork 仓库 cron 不可靠，搬进 Worker）
 
 export default {
   /**
