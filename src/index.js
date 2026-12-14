@@ -15,6 +15,7 @@ import {
   saveCoinState,
 } from './store.js';
 import { statusPage, loginPage } from './pages.js';
+import { youthCoinQuery } from './kugou/youth-coin.js';
 import { qrKey, qrCheck, userDetail } from './kugou/endpoints.js';
 import { cryptoMd5, cryptoAesEncrypt, cryptoAesDecrypt, cryptoRSAEncrypt } from './kugou/crypto.js';
 
@@ -306,46 +307,26 @@ async function resolveListKind(env, kind) {
 /* ─────────────── 状态页 ─────────────── */
 
 async function renderStatus(env) {
-  const [conceptState, stdState, conceptAccounts, stdOwnAccounts, conceptUsers, stdUsers, conceptCoinState, stdCoinState] =
+  const [conceptState, stdState, conceptAccounts, stdOwnAccounts, conceptCoinState, stdCoinState, coinRows] =
     await Promise.all([
       getState(env.KG_KV, 'concept'),
       getState(env.KG_KV, 'std'),
       buildAccounts(env, 'concept'),
       buildAccounts(env, 'std'),
-      getUsers(env.KG_KV, 'concept'),
-      getUsers(env.KG_KV, 'std'),
       getCoinState(env.KG_KV, 'concept'),
       getCoinState(env.KG_KV, 'std'),
+      collectCoinRows(env),
     ]);
   // 没有「酷狗音乐」专用账号时，实际执行会回退到概念版账号池，页面也按回退展示
   const stdFallback = stdOwnAccounts.length === 0 && conceptAccounts.length > 0;
-  const coinUsers = stdFallback ? conceptUsers : stdUsers;
-  const coinState = stdFallback ? conceptCoinState : stdCoinState;
   return statusPage({
     conceptState,
     stdState,
     conceptAccounts,
     stdAccounts: stdFallback ? conceptAccounts : stdOwnAccounts,
     stdFallback,
-    coinRows: buildCoinRows(coinUsers, coinState),
-    coinState,
-  });
-}
-
-/** 金币面板的一行（只输出脱敏昵称，不暴露 userid） */
-function buildCoinRows(users, coinState) {
-  return users.map((u) => {
-    const st = coinState?.users?.[String(u.userid)] || {};
-    const ex = st.exchange || {};
-    return {
-      nickname: u.nickname ? maskDisplayName(u.nickname) : maskIdentifier(u.userid),
-      coins: Number(st.coins || 0),
-      balance: st.balance == null ? null : Number(st.balance),
-      days: Number(ex.days || 0),
-      chest: Number(st.chest || 0),
-      meals: Array.isArray(st.meals) ? st.meals.length : 0,
-      order: (ex.orders || []).slice(-1)[0] || '',
-    };
+    coinRows,
+    coinState: stdFallback ? conceptCoinState : stdCoinState,
   });
 }
 
@@ -555,26 +536,116 @@ async function handleSvipStatus(env) {
 
 /* ─────────────── 只读：金币余额 / 今日进度 ─────────────── */
 
+/** 账号并集：概念池 + 音乐池按 userid 合并，两个池的 token 各自保留 */
+function mergeAccountPools(conceptUsers, stdUsers) {
+  const map = new Map();
+  for (const u of conceptUsers) {
+    map.set(String(u.userid), {
+      userid: String(u.userid),
+      nickname: u.nickname || '',
+      concept: u,
+      std: null,
+    });
+  }
+  for (const u of stdUsers) {
+    const key = String(u.userid);
+    const cur = map.get(key);
+    if (cur) cur.std = u;
+    else map.set(key, { userid: key, nickname: u.nickname || '', concept: null, std: u });
+  }
+  return [...map.values()];
+}
+
+/**
+ * 金币面板数据：每个账号查两本账
+ *   概念版钱包（/yutc/youth/v1/user/info，1 万 ≈ 1 元，可提现）
+ *   音乐钱包  （/mstc/musicsymbol/v1/user/info，只能换豪华 VIP）
+ * 两本账互不相通，所以必须分开显示，否则和手机 APP 对不上。
+ */
+async function collectCoinRows(env) {
+  const [conceptUsers, stdUsers, conceptCoinState, stdCoinState] = await Promise.all([
+    getUsers(env.KG_KV, 'concept'),
+    getUsers(env.KG_KV, 'std'),
+    getCoinState(env.KG_KV, 'concept'),
+    getCoinState(env.KG_KV, 'std'),
+  ]);
+  const listKind = await resolveListKind(env, 'std');
+  const coinState = ensureCoinDay(
+    listKind === 'std' ? stdCoinState : conceptCoinState,
+    beijingDate()
+  );
+  const accounts = mergeAccountPools(conceptUsers, stdUsers);
+
+  return Promise.all(
+    accounts.map(async (a) => {
+      const nick = a.nickname
+        ? maskDisplayName(a.nickname)
+        : maskIdentifier(a.userid);
+      const st = coinState?.users?.[a.userid] || {};
+      const ex = st.exchange || {};
+
+      let music = null;
+      let concept = null;
+      try {
+        music = await coinQuery(a.std || a.concept, coinState);
+      } catch (e) {
+        music = { ok: false, balance: null, error: e?.body?.msg || e?.message || String(e) };
+      }
+      concept = await youthCoinQuery(a.concept || a.std);
+
+      return {
+        nickname: nick,
+        inStd: Boolean(a.std),
+        inConcept: Boolean(a.concept),
+        // 音乐钱包（Worker 实际在刷、能换豪华 VIP 的那本）
+        musicBalance: music?.ok ? Number(music.balance || 0) : null,
+        musicTotal: music?.ok ? Number(music.total || 0) : null,
+        musicOk: Boolean(music?.ok),
+        musicError: music?.ok ? '' : music?.error || '查询失败',
+        // 概念版钱包（手机 APP 上看到的那本）
+        conceptBalance: concept?.ok ? Number(concept.balance || 0) : null,
+        conceptTotal: concept?.ok ? Number(concept.total || 0) : null,
+        conceptOk: Boolean(concept?.ok),
+        conceptError: concept?.ok ? '' : concept?.error || '查询失败',
+        // 今日刷币 / 兑换进度（KV 快照，来自音乐侧任务）
+        coins: Number(st.coins || 0),
+        days: Number(ex.days || 0),
+        chest: Number(st.chest || 0),
+        meals: Array.isArray(st.meals) ? st.meals.length : 0,
+        order: (ex.orders || []).slice(-1)[0] || '',
+      };
+    })
+  );
+}
+
 async function handleCoinStatus(env) {
   const listKind = await resolveListKind(env, 'std');
-  const users = await getUsers(env.KG_KV, listKind);
-  const date = beijingDate();
-  const state = ensureCoinDay(await getCoinState(env.KG_KV, listKind), date);
-  const results = [];
-
-  for (const u of users) {
-    try {
-      results.push(await coinQuery(u, state));
-    } catch (e) {
-      results.push({
-        nickname: u.nickname ? maskDisplayName(u.nickname) : maskIdentifier(u.userid),
-        ok: false,
-        error: e?.body?.msg || e?.message || String(e),
-      });
-    }
-  }
-
-  return json({ ok: true, source: listKind, date, count: results.length, results });
+  const rows = await collectCoinRows(env);
+  return json({
+    ok: true,
+    source: listKind,
+    date: beijingDate(),
+    count: rows.length,
+    results: rows.map((r) => ({
+      nickname: r.nickname,
+      ok: r.musicOk,
+      // 兼容老字段：balance = 音乐钱包余额（脚本刷的那本）
+      balance: r.musicBalance,
+      total: r.musicTotal,
+      conceptBalance: r.conceptBalance,
+      conceptTotal: r.conceptTotal,
+      conceptOk: r.conceptOk,
+      inStd: r.inStd,
+      inConcept: r.inConcept,
+      todayCoins: r.coins,
+      exchangeDays: r.days,
+      chestTimes: r.chest,
+      mealTimes: r.meals,
+      orders: r.order ? [r.order] : [],
+      error: r.musicError || '',
+      conceptError: r.conceptError || '',
+    })),
+  });
 }
 
 /* ─────────────── 手动执行（流式输出） ─────────────── */
@@ -865,18 +936,22 @@ async function runDailyReport(env) {
     lines.push(`❌ 金币读取失败（${e?.message || e}）`);
   }
 
-  // 余额 best-effort（要实时请求酷狗），失败就省略，不影响日报送达
+  // 两本账余额 best-effort（要实时请求酷狗），失败就省略，不影响日报送达
   try {
-    const users = await getUsers(env.KG_KV, kind);
-    if (users[0]) {
-      const cs = await getCoinState(env.KG_KV, kind);
-      const acc = await coinQuery(users[0], cs);
-      if (acc.ok && acc.balance != null) {
-        lines[lines.length - 2] = lines[lines.length - 2].replace(
-          /\*\*金币\*\*：/,
-          `**金币**：余额 ${acc.balance}，`
-        );
-      }
+    const rows = await collectCoinRows(env);
+    if (rows.length) {
+      const fmt = (v) => (v == null ? '—' : String(v));
+      lines.push(
+        '**钱包余额**：' +
+          rows
+            .map(
+              (r) =>
+                `${r.nickname} 概念 ${fmt(r.conceptBalance)}（≈${(
+                  (Number(r.conceptBalance) || 0) / 10000
+                ).toFixed(2)} 元）· 音乐 ${fmt(r.musicBalance)}`
+            )
+            .join('；')
+      );
     }
   } catch (e) {
     console.warn('日报余额读取跳过:', e?.message || e);

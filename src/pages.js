@@ -149,8 +149,9 @@ export function statusPage({
     .map(
       (r) => `<tr>
         <td class="mono">${escapeHtml(r.nickname)}</td>
+        <td class="mono">${r.conceptBalance == null ? '<span class="dash">—</span>' : fmtNum(r.conceptBalance)}<span class="unit">≈${((Number(r.conceptBalance) || 0) / 10000).toFixed(2)} 元</span></td>
+        <td class="mono">${r.musicBalance == null ? '<span class="dash">—</span>' : fmtNum(r.musicBalance)}<span class="unit">≈${((Number(r.musicBalance) || 0) / 10000).toFixed(2)} 元</span></td>
         <td class="mono gain">${r.coins ? `+${fmtNum(r.coins)}` : '<span class="dash">—</span>'}</td>
-        <td class="mono">${r.balance == null ? '<span class="dash">—</span>' : fmtNum(r.balance)}<span class="unit">≈${((Number(r.balance) || 0) / 10000).toFixed(2)} 元</span></td>
         <td>${progressBar(r.days || 0, 2)}</td>
         <td><span class="chip">宝箱 ${fmtNum(r.chest || 0)}</span><span class="chip">餐补 ${fmtNum(r.meals || 0)}</span></td>
         <td class="mono-sm dim">${escapeHtml(r.order || '—')}</td>
@@ -159,14 +160,15 @@ export function statusPage({
     .join('');
 
   const coinTotal = (coinRows || []).reduce((sum, r) => sum + (r.coins || 0), 0);
-  const coinBalance = (coinRows || []).reduce((sum, r) => sum + (r.balance || 0), 0);
+  const conceptBalance = (coinRows || []).reduce((sum, r) => sum + (r.conceptBalance || 0), 0);
+  const musicBalance = (coinRows || []).reduce((sum, r) => sum + (r.musicBalance || 0), 0);
   const coinDays = (coinRows || []).reduce((sum, r) => sum + (r.days || 0), 0);
   const coinTarget = Math.max(2, (coinRows || []).length * 2);
   const chestTotal = (coinRows || []).reduce((sum, r) => sum + (r.chest || 0), 0);
   const mealTotal = (coinRows || []).reduce((sum, r) => sum + (r.meals || 0), 0);
 
   const coinPct = Math.min(100, Math.round((coinTotal / 20000) * 100));
-  const balancePct = Math.min(100, Math.round((coinBalance / 10000) * 100));
+  const balancePct = Math.min(100, Math.round((musicBalance / 10000) * 100));
   const dayPct = Math.min(100, Math.round((coinDays / coinTarget) * 100));
 
   const stdClaimed = stdState?.summary?.claimed ?? 0;
@@ -541,10 +543,10 @@ td.gain{color:#6ee7b7}
     <div class="stat amber">
       <div class="k">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 10h16M7 10V7a5 5 0 0 1 10 0v3"/><rect x="4" y="10" width="16" height="10" rx="2"/></svg>
-        金币余额
+        概念版金币
       </div>
-      <div class="v">${fmtNum(coinBalance)}<small>≈${(coinBalance / 10000).toFixed(2)} 元</small></div>
-      <div class="bar"><i style="width:${balancePct}%"></i></div>
+      <div class="v">${fmtNum(conceptBalance)}<small>≈${(conceptBalance / 10000).toFixed(2)} 元</small></div>
+      <div class="bar"><i style="width:${Math.min(100, Math.round((conceptBalance / 10000) * 100))}%"></i></div>
     </div>
 
     <div class="stat cyan">
@@ -574,25 +576,27 @@ td.gain{color:#6ee7b7}
 
     ${
       (coinRows || []).length === 0
-        ? `<div class="empty">暂无账号，添加酷狗音乐账号后自动开始刷币。</div>`
+        ? `<div class="empty">暂无账号，添加酷狗账号后自动开始刷币。</div>`
         : `<div class="meta">
              <span>日期 <b>${escapeHtml(coinState?.date || '—')}</b></span>
              <span>今日收益 <b class="gain">+${fmtNum(coinTotal)}</b></span>
-             <span>账户余额 <b>${fmtNum(coinBalance)}</b></span>
-             <span>≈ <b>${(coinBalance / 10000).toFixed(2)}</b> 元</span>
+             <span>概念版 <b>${fmtNum(conceptBalance)}</b> ≈${(conceptBalance / 10000).toFixed(2)} 元</span>
+             <span>音乐 <b>${fmtNum(musicBalance)}</b> ≈${(musicBalance / 10000).toFixed(2)} 元</span>
              <span>今日兑换 <b>${coinDays}/${coinTarget}</b> 天</span>
              <span>宝箱 <b>${fmtNum(chestTotal)}</b> · 餐补 <b>${fmtNum(mealTotal)}</b></span>
            </div>
            <div class="table-wrap">
              <table>
                <thead>
-                 <tr><th>账号</th><th>今日收益</th><th>余额</th><th>今日兑换</th><th>宝箱 / 餐补</th><th>最近订单</th></tr>
+                 <tr><th>账号</th><th>概念版金币</th><th>音乐金币</th><th>今日收益</th><th>今日兑换</th><th>宝箱 / 餐补</th><th>最近订单</th></tr>
                </thead>
                <tbody>${coinRowsHtml}</tbody>
              </table>
            </div>
            <p class="hint">
-             自动刷：<b>签到</b> · <b>看视频 9</b> · <b>应用推广 45</b> · <b>新人 1109</b> · <b>抽奖 1107</b> · <b>宝箱 1105</b> · <b>餐补 1108</b> · 浏览类；
+             两本账互不相通：<b>概念版金币</b>（手机概念版 APP 显示的那本，1 万 ≈ 1 元，可提现）与
+             <b>音乐金币</b>（Worker 实际在刷的那本，只能换豪华 VIP）。任务进度两边共享，所以会出现「任务已满但概念版余额不涨」。<br>
+             自动刷（音乐侧）：<b>签到</b> · <b>看视频 9</b> · <b>应用推广 45</b> · <b>新人 1109</b> · <b>抽奖 1107</b> · <b>宝箱 1105</b> · <b>餐补 1108</b> · 浏览类；
              遇到任务上限自动停手。每日先兑 <b>3518</b>（5000 币），再兑 <b>3422 / 3408</b>（各 10000 币），够 2 天即止。
            </p>`
     }

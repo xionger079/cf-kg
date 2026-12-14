@@ -146,6 +146,30 @@ export function makeBudget(max = 46) {
   };
 }
 
+/**
+ * 从共享预算里切一块给单个账号。
+ * 多账号时如果不切，第一个号会把 46 个子请求吃光，后面的号只能干瞪眼。
+ */
+function budgetSlice(parent, size) {
+  const cap = Math.max(0, Math.floor(size));
+  let used = 0;
+  return {
+    max: cap,
+    get used() {
+      return used;
+    },
+    get left() {
+      return Math.max(0, cap - used);
+    },
+    take(n = 1) {
+      if (used + n > cap) return false;
+      if (!parent.take(n)) return false;
+      used += n;
+      return true;
+    },
+  };
+}
+
 /* ─────────────── 当日进度（KV 里的一份 JSON） ─────────────── */
 
 export function newCoinState(date = beijingDate()) {
@@ -195,22 +219,31 @@ const TERMINAL_CODES = new Set([50003, 50028, 50048, 50053, 50054, 11005]);
 export async function runCoinFarm(users, log = () => {}, opts = {}) {
   const date = opts.date || beijingDate();
   const state = ensureCoinDay(opts.state, date);
-  const budget = opts.budget || makeBudget(46);
+  const sharedBudget = opts.budget || makeBudget(46);
   const reserve = Number(opts.reserve || 0); // 给后面的兑换留子请求
   const batch = opts.batch === 'b' ? 'b' : 'a';
   const plan = batch === 'a' ? BATCH_A : BATCH_B;
   const summary = { date, batch, coins: 0, accounts: [], skipped: 0 };
 
-  for (const user of users) {
+  for (const [idx, user] of users.entries()) {
     const nick = displayName(user);
     const device = deriveDevice(user);
     const st = userState(state, user.userid);
     let coins = 0;
 
+    // 多账号：把剩余预算按「还没跑的账号数」均分，避免第一个号吃光。
+    // reserve 只在切分时扣一次，切完的额度里不再额外保留。
+    const remainingUsers = users.length - idx;
+    const avail = Math.max(0, sharedBudget.left - reserve);
+    const budget = budgetSlice(sharedBudget, Math.max(1, Math.floor(avail / remainingUsers)));
+    if (users.length > 1) {
+      log(`[金币] ${nick} 本轮预算 ${budget.max} 个子请求（${remainingUsers} 个号均分剩余 ${avail}）`);
+    }
+
     try {
       // 金币签到（每天一次，连续 7 天递增）
       if (batch === 'a' && !st.signon) {
-        if (budget.left < 1 + reserve) {
+        if (budget.left < 1) {
           log('[金币] 子请求预算不足，跳过签到');
         } else {
           budget.take();
@@ -237,8 +270,8 @@ export async function runCoinFarm(users, log = () => {}, opts = {}) {
         try {
           while (got < limit) {
             const need = task.lottery ? 2 : 1;
-            if (budget.left < need + reserve) {
-              log(`[金币] 子请求预算用尽（已用 ${budget.used}/${budget.max}），提前收工`);
+            if (budget.left < need) {
+              log(`[金币] ${nick} 本号预算用尽（已用 ${budget.used}/${budget.max}），提前收工`);
               break;
             }
             // 抽奖类：先看广告换 1 次机会
@@ -268,7 +301,7 @@ export async function runCoinFarm(users, log = () => {}, opts = {}) {
           log(`[金币] ${nick} ${name} 异常：${e?.message || e}`);
           break;
         }
-        if (budget.left < 1 + reserve) break;
+        if (budget.left < 1) break;
       }
     } catch (e) {
       log(`[金币] ${nick} 本轮异常：${e?.message || e}`);
