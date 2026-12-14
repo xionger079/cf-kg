@@ -25,6 +25,7 @@ const CRON_CONCEPT = '10 17 * * *'; // 北京 01:10 —— 概念 VIP
 const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档 + 金币批次 A
 const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 金币批次 B + 兑换
 const CRON_CHEST = '*/10 * * * *'; // 每 10 分钟 —— 宝箱 + 餐补
+const CRON_REPORT = '50 18 * * *'; // 北京 02:50 —— 签到日报推送（原 GitHub Actions notify.yml，fork 仓库 cron 不可靠，搬进 Worker）
 
 export default {
   /**
@@ -35,6 +36,7 @@ export default {
     if (cron === CRON_SVIP) return ctx.waitUntil(runStdDaily(env));
     if (cron === CRON_COIN) return ctx.waitUntil(runCoinBatchB(env));
     if (cron === CRON_CHEST) return ctx.waitUntil(runChestCron(env));
+    if (cron === CRON_REPORT) return ctx.waitUntil(runDailyReport(env));
     return ctx.waitUntil(runScheduled(env, 'concept'));
   },
 
@@ -74,6 +76,14 @@ export default {
             `Worker 推送通道正常\n\n北京时间 ${hhmm}`
           );
           return json({ ok: sent, configured: Boolean(String(env.WECOM_WEBHOOK || '').trim()) });
+        }
+        case '/api/report': {
+          // 手动补推日报（需管理密钥）—— cron 没赶上的时候用
+          if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+          const denyReport = adminGuard(request, env);
+          if (denyReport) return denyReport;
+          const result = await runDailyReport(env);
+          return json(result);
         }
         case '/api/checkin': {
           if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
@@ -791,4 +801,95 @@ async function notifyWecom(env, title, content) {
     console.error('wecom notify failed:', e?.message || e);
     return false;
   }
+}
+
+/**
+ * 签到日报 —— 原 GitHub Actions notify.yml 负责，但 fork 仓库的 schedule 从未触发，
+ * 搬进 Worker 用自己的 cron 推。数据全部读 KV 快照（零外部网络，稳健），
+ * 余额做 best-effort 实时查询，失败也不影响其余内容推送。
+ */
+async function runDailyReport(env) {
+  const lines = [];
+  lines.push(`**日期**：${beijingDate()}`);
+
+  // 概念版 VIP：cron 01:10 写回的状态快照
+  try {
+    const st = await getState(env.KG_KV, 'concept');
+    if (st?.summary) {
+      const s = st.summary;
+      const ok = (s.total || 0) > 0 && (s.fail || 0) === 0;
+      const expire = (st.results || []).map((r) => r.vipExpiry).find(Boolean);
+      lines.push(
+        `**概念版 VIP**：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败` +
+        (expire ? `（到期 ${expire}）` : '')
+      );
+    } else {
+      lines.push('**概念版 VIP**：⚠️ 无状态快照');
+    }
+  } catch (e) {
+    lines.push(`❌ 概念版 VIP 读取失败（${e?.message || e}）`);
+  }
+
+  // 豪华 VIP + 金币：cron 01:20/02:40/每10分钟 写回的快照
+  const kind = await resolveListKind(env, 'std');
+  try {
+    const st = await getState(env.KG_KV, kind);
+    const first = (st?.results || [])[0] || {};
+    const exchanged = (st?.results || []).some((r) => r.status === '已领取');
+    lines.push(
+      `**豪华 VIP**：${first.done || 0}/${first.max || 5} 档` +
+      (exchanged ? '，已兑换 1 天' : '，今日未兑换')
+    );
+  } catch (e) {
+    lines.push(`❌ 豪华 VIP 读取失败（${e?.message || e}）`);
+  }
+
+  let todayCoins = 0;
+  let chest = 0;
+  let meals = 0;
+  let days = 0;
+  try {
+    const cs = await getCoinState(env.KG_KV, kind);
+    for (const u of Object.values(cs?.users || {})) {
+      todayCoins += Number(u.coins || 0);
+      chest += Number(u.chest || 0);
+      meals += Array.isArray(u.meals) ? u.meals.length : 0;
+      days = Math.max(days, Number(u.exchange?.days || 0));
+    }
+    lines.push(`**金币**：今日 +${todayCoins}，兑换 ${days} 天`);
+    lines.push(`**宝箱/餐补**：开箱 ${chest} 次，餐补 ${meals} 次`);
+    if (chest === 0 && todayCoins === 0) {
+      lines.push('⚠️ **异常**：今日开箱 0 次且金币无增长，每 10 分钟的 cron 可能没在跑');
+    }
+  } catch (e) {
+    lines.push(`❌ 金币读取失败（${e?.message || e}）`);
+  }
+
+  // 余额 best-effort（要实时请求酷狗），失败就省略，不影响日报送达
+  try {
+    const users = await getUsers(env.KG_KV, kind);
+    if (users[0]) {
+      const cs = await getCoinState(env.KG_KV, kind);
+      const acc = await coinQuery(users[0], cs);
+      if (acc.ok && acc.balance != null) {
+        lines[lines.length - 2] = lines[lines.length - 2].replace(
+          /\*\*金币\*\*：/,
+          `**金币**：余额 ${acc.balance}，`
+        );
+      }
+    }
+  } catch (e) {
+    console.warn('日报余额读取跳过:', e?.message || e);
+  }
+
+  lines.push('');
+  lines.push('控制台：http://kgcheckin.qfml671092945.workers.dev');
+
+  const sent = await notifyWecom(env, '酷狗 VIP 签到日报', lines.join('\n'));
+  console.log('[日报] 推送结果:', sent);
+  return {
+    ok: sent,
+    configured: Boolean(String(env.WECOM_WEBHOOK || '').trim()),
+    md: lines.join('\n'),
+  };
 }
