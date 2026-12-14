@@ -491,6 +491,19 @@ curl -X POST 'http://127.0.0.1:8787/api/qr?type=std'   # 生成二维码
 **Q：同一个酷狗账号概念版和豪华 VIP 都加，会冲突吗？**
 不会。两边是不同 KV key、不同 cron、不同接口；同一个账号也可以既签到又领豪华 VIP。
 
+**Q：为什么状态页的金币余额和手机概念版 APP 对不上？**
+因为同一个酷狗账号有**两本金币账**，互不相通：
+
+| 账本 | 接口 | 用途 |
+|---|---|---|
+| 概念版金币 | `/yutc/youth/v1/user/info` | 概念版 APP 里显示、可提现（1 万 ≈ 1 元） |
+| 音乐金币 | `/mstc/musicsymbol/v1/user/info` | Worker 实际在刷，只能换豪华 VIP |
+
+任务进度是两边共享的（音乐侧提交 1139/9/45 后概念版 APP 里也显示已满），但发币进各自钱包。状态页和日报现在两本账都列出来，`/api/coin/status` 里 `conceptBalance` 是概念版、`balance` 是音乐。
+
+**Q：账号池是怎么分工的？**
+`userinfo`（概念版）跑听歌 + 广告领概念 VIP；`userinfo_std`（酷狗音乐）跑豪华 VIP + 金币任务。金币流程只认 `userinfo_std`，所以想给某个号刷币，必须把它加进音乐池（`userinfo_std`），光在概念池里不算。
+
 **Q：Summary 里没有二维码 / 日志里没有直链？**
 看「发布二维码图片」这一步是否成功。失败通常是 `permissions: contents: write` 被改掉，或仓库禁用了 Actions 写权限（Settings → Actions → General → Workflow permissions 选 Read and write）。
 
