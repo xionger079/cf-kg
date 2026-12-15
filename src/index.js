@@ -23,10 +23,16 @@ const QR_TTL = 120; // 二维码有效期（秒）
 
 // 定时任务（免费版最多 5 条 cron，每次调用最多 50 个子请求，所以拆成 4 段）
 const CRON_CONCEPT = '10 17 * * *'; // 北京 01:10 —— 概念 VIP
-const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档 + 金币批次 A
-const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 金币批次 B + 兑换
-const CRON_CHEST = '*/10 * * * *'; // 每 10 分钟 —— 宝箱 + 餐补
+const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档（+ 金币批次 A，仅 MUSIC_COIN_FARM 开启时）
+const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 金币批次 B + 兑换（已停用，cron 已从 wrangler.jsonc 移除）
+const CRON_CHEST = '*/10 * * * *'; // 每 10 分钟 —— 宝箱 + 餐补（已停用，cron 已从 wrangler.jsonc 移除）
 const CRON_REPORT = '0 0 * * *'; // 北京 08:00 —— 签到日报推送（原 GitHub Actions notify.yml，fork 仓库 cron 不可靠，搬进 Worker）
+
+// 音乐侧金币任务开关（金币批次 A/B、宝箱 1105 + 餐补 1108、自动兑换豪华 VIP）。
+// 任务进度与概念版共享，而音乐金币只能兑豪华 VIP；概念版金币（可提现）已改由手机「呆呆面板」
+// 的 kgcoin.py 每天 00:05 刷 → 这里关掉，避免两边抢同一批任务。
+// 不受影响、继续跑的：概念版 VIP（听歌 + 广告）、豪华 VIP 5 档（taskid 2238，独立任务）、08:00 日报。
+const MUSIC_COIN_FARM = false;
 
 export default {
   /**
@@ -188,25 +194,28 @@ async function runStdDaily(env) {
     if (report.results[i]?.status === '已领取') svipDays[String(u.userid)] = 1;
   });
 
-  // 2) 金币批次 A（签到 / 看视频 / 新人任务）
-  // 预算共享：本函数里 svip 已用掉约 9 个/账号，金币和兑换共用剩下的
-  const budget = makeBudget(Math.max(14, 46 - users.length * 9));
-  const farm = await runCoinFarm(users, push, {
-    batch: 'a',
-    state: coinState,
-    date,
-    budget,
-    reserve: 8,
-  });
-
-  // 3) 先尝试兑换一次（余额够就兑，不够留到 02:40 之后补）
-  const exchange = await runExchange(users, push, {
-    state: coinState,
-    date,
-    targetDays: 2,
-    svipDays,
-    budget,
-  });
+  // 2) 金币批次 A（签到 / 看视频 / 新人任务）+ 3) 首次兑换
+  // MUSIC_COIN_FARM 关闭时整段跳过（金币任务让给手机面板的概念版脚本）
+  let farm = { coins: 0, accounts: [] };
+  let exchange = { days: 0, coinsSpent: 0, orders: [] };
+  if (MUSIC_COIN_FARM) {
+    // 预算共享：本函数里 svip 已用掉约 9 个/账号，金币和兑换共用剩下的
+    const budget = makeBudget(Math.max(14, 46 - users.length * 9));
+    farm = await runCoinFarm(users, push, {
+      batch: 'a',
+      state: coinState,
+      date,
+      budget,
+      reserve: 8,
+    });
+    exchange = await runExchange(users, push, {
+      state: coinState,
+      date,
+      targetDays: 2,
+      svipDays,
+      budget,
+    });
+  }
 
   await saveState(
     env.KG_KV,
@@ -223,12 +232,15 @@ async function runStdDaily(env) {
     },
     'std'
   );
-  await saveCoinState(env.KG_KV, coinState, listKind);
-  push(`[汇总] 金币批次A +${farm.coins}，兑换 ${exchange.days} 天（-${exchange.coinsSpent} 币）`);
+  if (MUSIC_COIN_FARM) {
+    await saveCoinState(env.KG_KV, coinState, listKind);
+    push(`[汇总] 金币批次A +${farm.coins}，兑换 ${exchange.days} 天（-${exchange.coinsSpent} 币）`);
+  }
 }
 
-/** 02:40：金币批次 B + 再次尝试兑换 */
+/** 02:40：金币批次 B + 再次尝试兑换（金币任务停用后为空跑） */
 async function runCoinBatchB(env) {
+  if (!MUSIC_COIN_FARM) return;
   const listKind = await resolveListKind(env, 'std');
   const users = await getUsers(env.KG_KV, listKind);
   if (users.length === 0) return;
@@ -250,8 +262,9 @@ async function runCoinBatchB(env) {
   push(`[汇总] 金币批次B +${farm.coins}，本轮兑换 ${exchange.days} 天（-${exchange.coinsSpent} 币）`);
 }
 
-/** 每 10 分钟：宝箱 1105 + 餐补 1108（+ 白天补兑） */
+/** 每 10 分钟：宝箱 1105 + 餐补 1108（+ 白天补兑）—— 金币任务停用后为空跑 */
 async function runChestCron(env) {
+  if (!MUSIC_COIN_FARM) return;
   const listKind = await resolveListKind(env, 'std');
   const users = await getUsers(env.KG_KV, listKind);
   if (users.length === 0) return;
@@ -682,24 +695,30 @@ async function handleManualCheckin(request, env, type) {
           if (report.results[i]?.status === '已领取') svipDays[String(u.userid)] = 1;
         });
 
-        write('\n--- 金币批次 A ---\n');
-        const manualBudget = makeBudget(Math.max(14, 46 - users.length * 9));
-        const farm = await runCoinFarm(users, (m) => write(`${m}\n`), {
-          batch: 'a',
-          state: coinState,
-          date,
-          budget: manualBudget,
-          reserve: 8,
-        });
+        let farm = { coins: 0, accounts: [] };
+        let exchange = { days: 0, coinsSpent: 0, orders: [] };
+        if (MUSIC_COIN_FARM) {
+          write('\n--- 金币批次 A ---\n');
+          const manualBudget = makeBudget(Math.max(14, 46 - users.length * 9));
+          farm = await runCoinFarm(users, (m) => write(`${m}\n`), {
+            batch: 'a',
+            state: coinState,
+            date,
+            budget: manualBudget,
+            reserve: 8,
+          });
 
-        write('\n--- 兑换豪华 VIP ---\n');
-        const exchange = await runExchange(users, (m) => write(`${m}\n`), {
-          state: coinState,
-          date,
-          targetDays: 2,
-          svipDays,
-          budget: manualBudget,
-        });
+          write('\n--- 兑换豪华 VIP ---\n');
+          exchange = await runExchange(users, (m) => write(`${m}\n`), {
+            state: coinState,
+            date,
+            targetDays: 2,
+            svipDays,
+            budget: manualBudget,
+          });
+        } else {
+          write('\n（音乐金币任务已停用：跳过金币批次 A 与自动兑换，概念版金币由手机面板脚本刷）\n');
+        }
 
         await saveState(
           env.KG_KV,
@@ -959,7 +978,10 @@ async function runDailyReport(env, opts = {}) {
   }
 
   // 金币任务（豪华VIP金币）+ 宝箱/餐补：KV 里的当日进度，逐账号展示；读前先 ensureCoinDay 防止跨天脏读
-  try {
+  if (!MUSIC_COIN_FARM) {
+    // 音乐侧金币任务已停用（任务让给手机面板的概念版脚本，金币记入概念版钱包）
+    lines.push('**金币任务**：音乐金币任务已停用（改由概念版脚本刷币，见下方概念版金币余额）');
+  } else try {
     const [rawCs, conceptUsers, stdUsers] = await Promise.all([
       getCoinState(env.KG_KV, kind),
       getUsers(env.KG_KV, 'concept'),
@@ -1014,7 +1036,11 @@ async function runDailyReport(env, opts = {}) {
         const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
         lines.push(`${r.nickname}：`);
         lines.push(`概念版金币 ${concept}`);
-        lines.push(`豪华VIP金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`);
+        lines.push(
+          MUSIC_COIN_FARM
+            ? `豪华VIP金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`
+            : `豪华VIP金币 ${fmt(r.musicBalance)}`
+        );
       }
     }
   } catch (e) {
