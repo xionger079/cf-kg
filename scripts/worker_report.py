@@ -137,7 +137,7 @@ def build_markdown(data, link=""):
     c = data.get("concept")
     if c:
         icon = "✅" if c["ok"] else "⚠️"
-        lines.append(f"**概念版 VIP**（快照 {c['date']}）：{icon} {c['success']} 成功 / {c['fail']} 失败")
+        lines.append(f"**概念版 VIP**：{icon} {c['success']} 成功 / {c['fail']} 失败")
         for a in c["accounts"]:
             parts = [a["status"]]
             if a["listen"]:
@@ -153,7 +153,7 @@ def build_markdown(data, link=""):
     s = data.get("svip")
     if s:
         icon = "⚠️" if s["failed"] else ("✅" if s["claimed"] else "ℹ️")
-        head = f"**豪华 VIP**（快照 {s['date']}）：{icon} {s['claimed']} 个已兑换 / {len(s['accounts'])} 个账号"
+        head = f"**豪华 VIP**：{icon} {s['claimed']} 个已兑换 / {len(s['accounts'])} 个账号"
         if s["failed"]:
             head += f"，{s['failed']} 个失败"
         lines.append(head)
@@ -167,7 +167,7 @@ def build_markdown(data, link=""):
 
     k = data.get("coin")
     if k:
-        lines.append(f"**金币**（实时 {k['date']}）：今日 +{k['today']}，兑换 {k['days']} 天")
+        lines.append(f"**金币**：今日 +{k['today']}，兑换 {k['days']} 天")
         lines.append(f"**宝箱/餐补**：开箱 {k['chest']} 次，餐补 {k['meals']} 次")
         if k["chest"] == 0 and k["today"] == 0:
             lines.append(

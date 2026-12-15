@@ -899,7 +899,7 @@ async function runDailyReport(env, opts = {}) {
       const s = st.summary;
       const ok = (s.total || 0) > 0 && (s.fail || 0) === 0;
       lines.push(
-        `**概念版 VIP**（快照 ${st.date || '未知'}）：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败`
+        `**概念版 VIP**：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败`
       );
       for (const r of st.results || []) {
         const parts = [
@@ -931,7 +931,7 @@ async function runDailyReport(env, opts = {}) {
     if (results.length) {
       const icon = failed > 0 ? '⚠️' : svipClaimed > 0 ? '✅' : 'ℹ️';
       lines.push(
-        `**豪华 VIP**（快照 ${svipDate || '未知'}）：${icon} ${svipClaimed} 个已兑换 / ${results.length} 个账号` +
+        `**豪华 VIP**：${icon} ${svipClaimed} 个已兑换 / ${results.length} 个账号` +
           (failed ? `，${failed} 个失败` : '')
       );
       for (const r of results) {
@@ -942,7 +942,7 @@ async function runDailyReport(env, opts = {}) {
         lines.push(`- ${r.nickname || '（未知账号）'}：${tail}`);
       }
     } else {
-      lines.push(`**豪华 VIP**（快照 ${svipDate || '未知'}）：⚠️ 无状态快照`);
+      lines.push('**豪华 VIP**：⚠️ 无状态快照');
     }
   } catch (e) {
     lines.push(`❌ 豪华 VIP 读取失败（${e?.message || e}）`);
@@ -966,8 +966,8 @@ async function runDailyReport(env, opts = {}) {
     }
     // 仅当 SVIP 快照与金币状态同为今天时才用已领取数兜底，避免跨天混算
     const totalDays = !stale && svipDate === today ? Math.max(coinDays, svipClaimed) : coinDays;
-    const tag = stale ? `今日尚无记录，KV 快照为 ${csDate || '无'}` : `快照 ${today}`;
-    lines.push(`**金币**（${tag}）：今日 +${todayCoins}，兑换 ${totalDays} 天`);
+    const head = stale ? `**金币**（今日尚无记录，KV 快照为 ${csDate || '无'}）：` : '**金币**：';
+    lines.push(`${head}今日 +${todayCoins}，兑换 ${totalDays} 天`);
     lines.push(`**宝箱/餐补**：开箱 ${chest} 次，餐补 ${meals} 次`);
     if (chest === 0 && todayCoins === 0) {
       lines.push('⚠️ **异常**：今日开箱 0 次且金币无增长，每 10 分钟的 cron 可能没在跑');
