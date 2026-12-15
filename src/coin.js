@@ -150,7 +150,7 @@ export function makeBudget(max = 46) {
  * 从共享预算里切一块给单个账号。
  * 多账号时如果不切，第一个号会把 46 个子请求吃光，后面的号只能干瞪眼。
  */
-function budgetSlice(parent, size) {
+export function budgetSlice(parent, size) {
   const cap = Math.max(0, Math.floor(size));
   let used = 0;
   return {

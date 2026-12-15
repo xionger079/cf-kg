@@ -3,7 +3,8 @@
 //   酷狗音乐：/mstc/musicsymbol/v1 豪华 VIP（5 档任务 + 5000 币兑换 1 天）
 import { runCheckin, beijingDate } from './checkin.js';
 import { runSvip, svipQuery } from './svip.js';
-import { runCoinFarm, runChest, runExchange, ensureCoinDay, makeBudget, coinQuery } from './coin.js';
+import { runCoinFarm, runChest, runExchange, ensureCoinDay, makeBudget, budgetSlice, coinQuery } from './coin.js';
+import { runYouthTasks, ensureYouthDay } from './youth-task.js';
 import {
   getUsers,
   upsertUser,
@@ -13,6 +14,8 @@ import {
   clearState,
   getCoinState,
   saveCoinState,
+  getYouthState,
+  saveYouthState,
 } from './store.js';
 import { statusPage, loginPage } from './pages.js';
 import { youthCoinQuery } from './kugou/youth-coin.js';
@@ -21,18 +24,18 @@ import { cryptoMd5, cryptoAesEncrypt, cryptoAesDecrypt, cryptoRSAEncrypt } from 
 
 const QR_TTL = 120; // 二维码有效期（秒）
 
-// 定时任务（免费版最多 5 条 cron，每次调用最多 50 个子请求，所以拆成 4 段）
+// 定时任务（免费版最多 5 条 cron，每次调用最多 50 个子请求）
 const CRON_CONCEPT = '10 17 * * *'; // 北京 01:10 —— 概念 VIP
-const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档（+ 金币批次 A，仅 MUSIC_COIN_FARM 开启时）
-const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 金币批次 B + 兑换（已停用，cron 已从 wrangler.jsonc 移除）
-const CRON_CHEST = '*/10 * * * *'; // 每 10 分钟 —— 宝箱 + 餐补（已停用，cron 已从 wrangler.jsonc 移除）
+const CRON_SVIP = '20 17 * * *'; // 北京 01:20 —— 豪华 VIP 5 档（taskid 2238）+ 音乐侧金币批次 A + 兑换
+const CRON_COIN = '40 18 * * *'; // 北京 02:40 —— 音乐侧金币批次 B + 兑换
+const CRON_YOUTH_TICK = '*/10 * * * *'; // 每 10 分钟 —— 概念版金币续跑（翻倍链/剩余任务/宝箱 1105）+ 音乐侧宝箱 1105 / 餐补 1108 / 白天补兑
 const CRON_REPORT = '0 0 * * *'; // 北京 08:00 —— 签到日报推送（原 GitHub Actions notify.yml，fork 仓库 cron 不可靠，搬进 Worker）
 
-// 音乐侧金币任务开关（金币批次 A/B、宝箱 1105 + 餐补 1108、自动兑换豪华 VIP）。
-// 任务进度与概念版共享，而音乐金币只能兑豪华 VIP；概念版金币（可提现）已改由手机「呆呆面板」
-// 的 kgcoin.py 每天 00:05 刷 → 这里关掉，避免两边抢同一批任务。
-// 不受影响、继续跑的：概念版 VIP（听歌 + 广告）、豪华 VIP 5 档（taskid 2238，独立任务）、08:00 日报。
-const MUSIC_COIN_FARM = false;
+// 音乐侧金币任务开关（金币批次 A/B、宝箱 1105 + 餐补 1108、自动兑换豪华 VIP）—— 已恢复。
+// 概念版金币（可提现）由本 Worker 的 youth-task.js 接管（每 10 分钟续跑，北京 00:00 起）；
+// 任务进度两边共享，所以顺序上让概念版先刷（00:00 起），音乐侧 01:20 / 02:40 再吃剩下的额度：
+// 概念版刷够 1w 停手，剩余任务额度归音乐侧，两边金币各进各的钱包。
+const MUSIC_COIN_FARM = true;
 
 export default {
   /**
@@ -42,7 +45,7 @@ export default {
     const cron = event.cron;
     if (cron === CRON_SVIP) return ctx.waitUntil(runStdDaily(env));
     if (cron === CRON_COIN) return ctx.waitUntil(runCoinBatchB(env));
-    if (cron === CRON_CHEST) return ctx.waitUntil(runChestCron(env));
+    if (cron === CRON_YOUTH_TICK) return ctx.waitUntil(runEvery10(env));
     if (cron === CRON_REPORT) return ctx.waitUntil(runDailyReport(env));
     return ctx.waitUntil(runScheduled(env, 'concept'));
   },
@@ -113,6 +116,14 @@ export default {
           return handleSvipStatus(env);
         case '/api/coin/status':
           return handleCoinStatus(env);
+        case '/api/youth/run': {
+          // 手动跑一轮概念版金币任务（需管理密钥）；?mode=tick 只续跑一小轮
+          if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
+          const denyYouth = adminGuard(request, env);
+          if (denyYouth) return denyYouth;
+          const mode = url.searchParams.get('mode') === 'tick' ? 'tick' : 'main';
+          return handleYouthRun(env, mode);
+        }
         case '/probe':
           return json(runProbe());
         default:
@@ -238,8 +249,8 @@ async function runStdDaily(env) {
   }
 }
 
-/** 02:40：金币批次 B + 再次尝试兑换（金币任务停用后为空跑） */
-async function runCoinBatchB(env) {
+/** 02:40：金币批次 B + 再次尝试兑换（音乐侧，金币任务已恢复） */
+async function runCoinBatchB(env, sharedBudget) {
   if (!MUSIC_COIN_FARM) return;
   const listKind = await resolveListKind(env, 'std');
   const users = await getUsers(env.KG_KV, listKind);
@@ -249,7 +260,7 @@ async function runCoinBatchB(env) {
   const { push } = logger();
   const coinState = ensureCoinDay(await getCoinState(env.KG_KV, listKind), date);
 
-  const budget = makeBudget(46);
+  const budget = sharedBudget || makeBudget(46);
   const farm = await runCoinFarm(users, push, { batch: 'b', state: coinState, date, budget, reserve: 8 });
   const exchange = await runExchange(users, push, {
     state: coinState,
@@ -262,8 +273,8 @@ async function runCoinBatchB(env) {
   push(`[汇总] 金币批次B +${farm.coins}，本轮兑换 ${exchange.days} 天（-${exchange.coinsSpent} 币）`);
 }
 
-/** 每 10 分钟：宝箱 1105 + 餐补 1108（+ 白天补兑）—— 金币任务停用后为空跑 */
-async function runChestCron(env) {
+/** 每 10 分钟：宝箱 1105 + 餐补 1108（+ 白天补兑）—— 音乐侧，可与概念版共用预算 */
+async function runChestCron(env, sharedBudget) {
   if (!MUSIC_COIN_FARM) return;
   const listKind = await resolveListKind(env, 'std');
   const users = await getUsers(env.KG_KV, listKind);
@@ -273,7 +284,7 @@ async function runChestCron(env) {
   const { push } = logger();
   const coinState = ensureCoinDay(await getCoinState(env.KG_KV, listKind), date);
 
-  const budget = makeBudget(44);
+  const budget = sharedBudget || makeBudget(44);
   const chest = await runChest(users, push, { state: coinState, date, budget });
 
   // 白天余额够了就补兑，直到每天 2 天
@@ -304,6 +315,130 @@ async function runChestCron(env) {
       `${lines}\n\n合计 **+${total}** 金币 · 北京时间 ${hhmm}`
     );
   }
+}
+
+/**
+ * 每 10 分钟（CRON_YOUTH_TICK）总调度：
+ *   1) 概念版金币（可提现，优先）：翻倍链续跑 / 剩余任务 / 宝箱 1105
+ *   2) 音乐侧宝箱 1105 + 餐补 1108 + 白天补兑（用剩余预算）
+ * 两块共用一份子请求预算（免费版单次 50 个上限），概念版最多占 26 个。
+ */
+async function runEvery10(env) {
+  const shared = makeBudget(42);
+  const yBudget = budgetSlice(shared, 26);
+  await runYouthTick(env, yBudget);
+  await runChestCron(env, shared);
+}
+
+/* ─────────────── 概念版金币任务（Worker 接管）─────────────── */
+
+/**
+ * 00:30（CRON_YOUTH_MAIN）：概念版金币主流程
+ * 签到 / 听歌上报 / 福利中心 / 拉任务清单 / 开刷（含翻倍链）+ 宝箱
+ */
+async function runYouthMain(env) {
+  const users = await getUsers(env.KG_KV, 'concept');
+  if (users.length === 0) {
+    console.log('[youth] no accounts configured, skip');
+    return;
+  }
+  const date = beijingDate();
+  const { push } = logger();
+  const state = ensureYouthDay(await getYouthState(env.KG_KV), date);
+  const summary = await runYouthTasks(users, push, {
+    state,
+    date,
+    mode: 'main',
+    target: env.YOUTH_TARGET,
+    budget: makeBudget(40),
+  });
+  await saveYouthState(env.KG_KV, state);
+  console.log(
+    `[youth] main ${summary.date} 目标 ${summary.target}：` +
+      summary.accounts.map((a) => `${a.nickname} +${a.coins}${a.reached ? '✓' : ''}`).join('，')
+  );
+  return summary;
+}
+
+/**
+ * 每 10 分钟（CRON_YOUTH_TICK）：续跑概念版金币
+ * 翻倍链续跑 / 剩余任务 / 宝箱 1105 冷却领取
+ * @param {object} [sharedBudget] 与音乐侧宝箱共用的子请求预算
+ */
+async function runYouthTick(env, sharedBudget) {
+  const users = await getUsers(env.KG_KV, 'concept');
+  if (users.length === 0) return;
+  const date = beijingDate();
+  const { push } = logger();
+  const state = ensureYouthDay(await getYouthState(env.KG_KV), date);
+  const before = JSON.stringify(state);
+
+  const summary = await runYouthTasks(users, push, {
+    state,
+    date,
+    mode: 'tick',
+    target: env.YOUTH_TARGET,
+    budget: sharedBudget || makeBudget(28),
+  });
+  // 所有账号都已达标 / 宝箱已结束：本轮零请求，状态也没变 → 不必写 KV
+  if (JSON.stringify(state) !== before) await saveYouthState(env.KG_KV, state);
+  const active = summary.accounts.filter((a) => a.budgetUsed > 0);
+  if (active.length) {
+    console.log(
+      `[youth] tick ${summary.date}：` +
+        active.map((a) => `${a.nickname} +${a.gained}(${a.coins}/${a.target})`).join('，')
+    );
+  }
+  return summary;
+}
+
+/** 手动触发（流式日志）：POST /api/youth/run?mode=main|tick */
+async function handleYouthRun(env, mode) {
+  const users = await getUsers(env.KG_KV, 'concept');
+  if (users.length === 0) {
+    return json({ ok: false, error: '未配置概念版账号，请先扫码登录' }, 400);
+  }
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const encoder = new TextEncoder();
+  const write = (s) => writer.write(encoder.encode(s));
+
+  const task = async () => {
+    try {
+      const date = beijingDate();
+      const state = ensureYouthDay(await getYouthState(env.KG_KV), date);
+      write(`概念版金币任务（${mode === 'tick' ? '续跑' : '主流程'}）${date}\n`);
+      const summary = await runYouthTasks(users, (m) => write(`${m}\n`), {
+        state,
+        date,
+        mode,
+        target: env.YOUTH_TARGET,
+        budget: makeBudget(mode === 'tick' ? 28 : 40),
+      });
+      await saveYouthState(env.KG_KV, state);
+      write(
+        `\n=== 完成：目标 ${summary.target}/号，` +
+          summary.accounts.map((a) => `${a.nickname} 今日 ${a.coins}${a.reached ? '✓' : ''}`).join('，') +
+          ' ===\n'
+      );
+    } catch (e) {
+      write(`异常中止: ${e?.message || e}\n`);
+    } finally {
+      try {
+        await writer.close();
+      } catch {
+        /* 已关闭 */
+      }
+    }
+  };
+  task(); // 不 await，立即返回流
+
+  return new Response(readable, {
+    headers: {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
 }
 
 /**
@@ -576,17 +711,20 @@ function mergeAccountPools(conceptUsers, stdUsers) {
  * 两本账互不相通，所以必须分开显示，否则和手机 APP 对不上。
  */
 async function collectCoinRows(env) {
-  const [conceptUsers, stdUsers, conceptCoinState, stdCoinState] = await Promise.all([
+  const [conceptUsers, stdUsers, conceptCoinState, stdCoinState, rawYouthState] = await Promise.all([
     getUsers(env.KG_KV, 'concept'),
     getUsers(env.KG_KV, 'std'),
     getCoinState(env.KG_KV, 'concept'),
     getCoinState(env.KG_KV, 'std'),
+    getYouthState(env.KG_KV),
   ]);
   const listKind = await resolveListKind(env, 'std');
   const coinState = ensureCoinDay(
     listKind === 'std' ? stdCoinState : conceptCoinState,
     beijingDate()
   );
+  // 概念版金币任务（Worker 接管后）的当日进度：独立 KV key，跨天先重置
+  const youthState = ensureYouthDay(rawYouthState, beijingDate());
   const accounts = mergeAccountPools(conceptUsers, stdUsers);
 
   return Promise.all(
@@ -596,6 +734,7 @@ async function collectCoinRows(env) {
         : maskIdentifier(a.userid);
       const st = coinState?.users?.[a.userid] || {};
       const ex = st.exchange || {};
+      const yst = youthState?.users?.[a.userid] || {};
 
       let music = null;
       let concept = null;
@@ -606,26 +745,40 @@ async function collectCoinRows(env) {
       }
       concept = await youthCoinQuery(a.concept || a.std);
 
+      // 今日刷币进度：概念版任务（youth_coin_state）与音乐侧任务（coin_state）各记各的
+      const youthCoins = Number(yst.coins || 0);
+      const musicCoins = Number(st.coins || 0);
+      const youthChest = Number(yst.chest?.count || 0);
+      const musicChest = Number(st.chest || 0);
+      const meals = Array.isArray(st.meals) ? st.meals.length : 0;
+
       return {
         nickname: nick,
         inStd: Boolean(a.std),
         inConcept: Boolean(a.concept),
-        // 音乐钱包（Worker 实际在刷、能换豪华 VIP 的那本）
+        // 音乐钱包（能换豪华 VIP 的那本）
         musicBalance: music?.ok ? Number(music.balance || 0) : null,
         musicTotal: music?.ok ? Number(music.total || 0) : null,
         musicOk: Boolean(music?.ok),
         musicError: music?.ok ? '' : music?.error || '查询失败',
-        // 概念版钱包（手机 APP 上看到的那本）
+        // 概念版钱包（手机 APP 上看到的那本，Worker 概念版任务刷的就是它）
         conceptBalance: concept?.ok ? Number(concept.balance || 0) : null,
         conceptTotal: concept?.ok ? Number(concept.total || 0) : null,
         conceptOk: Boolean(concept?.ok),
         conceptError: concept?.ok ? '' : concept?.error || '查询失败',
-        // 今日刷币 / 兑换进度（KV 快照，来自音乐侧任务）
-        coins: Number(st.coins || 0),
+        // 今日刷币 / 兑换进度
+        coins: youthCoins,
+        musicCoins,
         days: Number(ex.days || 0),
-        chest: Number(st.chest || 0),
-        meals: Array.isArray(st.meals) ? st.meals.length : 0,
+        chest: musicChest + youthChest,
+        meals,
         order: (ex.orders || []).slice(-1)[0] || '',
+        // 概念版任务细节（状态页/日报展示用）
+        youthChestDone: Boolean(yst.chest?.done || yst.chest?.dead),
+        youthSignon: Boolean(yst.signon),
+        youthListen: Boolean(yst.listen),
+        youthWelfare: Boolean(yst.welfare),
+        youthLogs: Array.isArray(yst.logs) ? yst.logs.slice(-3) : [],
       };
     })
   );
@@ -651,9 +804,17 @@ async function handleCoinStatus(env) {
       inStd: r.inStd,
       inConcept: r.inConcept,
       todayCoins: r.coins,
+      musicTodayCoins: r.musicCoins,
       exchangeDays: r.days,
       chestTimes: r.chest,
       mealTimes: r.meals,
+      youth: {
+        signon: r.youthSignon,
+        listen: r.youthListen,
+        welfare: r.youthWelfare,
+        chestDone: r.youthChestDone,
+        logs: r.youthLogs,
+      },
       orders: r.order ? [r.order] : [],
       error: r.musicError || '',
       conceptError: r.conceptError || '',
@@ -717,7 +878,7 @@ async function handleManualCheckin(request, env, type) {
             budget: manualBudget,
           });
         } else {
-          write('\n（音乐金币任务已停用：跳过金币批次 A 与自动兑换，概念版金币由手机面板脚本刷）\n');
+          write('\n（音乐金币任务已停用：跳过金币批次 A 与自动兑换；概念版金币由 00:30 主流程 + 每 10 分钟续跑的概念版任务刷）\n');
         }
 
         await saveState(
@@ -977,11 +1138,48 @@ async function runDailyReport(env, opts = {}) {
     lines.push(`❌ 豪华 VIP 读取失败（${e?.message || e}）`);
   }
 
-  // 金币任务（豪华VIP金币）+ 宝箱/餐补：KV 里的当日进度，逐账号展示；读前先 ensureCoinDay 防止跨天脏读
-  if (!MUSIC_COIN_FARM) {
-    // 音乐侧金币任务已停用（任务让给手机面板的概念版脚本，金币记入概念版钱包）
-    lines.push('**金币任务**：音乐金币任务已停用（改由概念版脚本刷币，见下方概念版金币余额）');
-  } else try {
+  // 概念版金币任务（Worker 接管的 kgcoin 流程，KV youth_coin_state）—— 始终展示
+  try {
+    {
+      const [rawYs, conceptUsers, stdUsers] = await Promise.all([
+        getYouthState(env.KG_KV),
+        getUsers(env.KG_KV, 'concept'),
+        getUsers(env.KG_KV, 'std'),
+      ]);
+      const nameOf = new Map();
+      for (const u of [...conceptUsers, ...stdUsers]) {
+        const id = String(u.userid);
+        if (!nameOf.has(id)) nameOf.set(id, u.nickname ? maskDisplayName(u.nickname) : maskIdentifier(id));
+      }
+      const yDate = rawYs?.date || '';
+      const stale = yDate !== today;
+      const ys = ensureYouthDay(rawYs, today);
+      lines.push(
+        stale
+          ? `**概念版金币任务**（今日尚无记录，KV 快照为 ${yDate || '无'}）：`
+          : '**概念版金币任务**（Worker 刷币）：'
+      );
+      const entries = Object.entries(ys?.users || {});
+      if (!entries.length) lines.push('今日暂无记录');
+      for (const [uid, u] of entries) {
+        const nick = nameOf.get(uid) || maskIdentifier(uid);
+        const coins = Number(u.coins || 0);
+        const chest = Number(u.chest?.count || 0);
+        const marks = [
+          u.signon === 1 ? '已签到' : u.signon === 2 ? '签到失败' : '未签到',
+          u.listen ? '已听歌' : '未听歌',
+          u.welfare ? '福利已领' : '福利未领',
+        ];
+        const pending = u.pending ? `，翻倍链待续(${u.pending.tid})` : '';
+        lines.push(`${nick}：今日 +${coins} 金币，宝箱 ${chest} 次，${marks.join('/')}${pending}`);
+      }
+    }
+  } catch (e) {
+    lines.push(`❌ 概念版金币任务读取失败（${e?.message || e}）`);
+  }
+
+  // 音乐侧金币任务（豪华VIP金币，KV coin_state）—— MUSIC_COIN_FARM 开启时展示
+  if (MUSIC_COIN_FARM) try {
     const [rawCs, conceptUsers, stdUsers] = await Promise.all([
       getCoinState(env.KG_KV, kind),
       getUsers(env.KG_KV, 'concept'),
@@ -1035,12 +1233,8 @@ async function runDailyReport(env, opts = {}) {
         const cb = Number(r.conceptBalance) || 0;
         const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
         lines.push(`${r.nickname}：`);
-        lines.push(`概念版金币 ${concept}`);
-        lines.push(
-          MUSIC_COIN_FARM
-            ? `豪华VIP金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`
-            : `豪华VIP金币 ${fmt(r.musicBalance)}`
-        );
+        lines.push(`概念版金币 ${concept}（今日获得 ${Number(r.coins) || 0}）`);
+        lines.push(`豪华VIP金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.musicCoins) || 0}）`);
       }
     }
   } catch (e) {

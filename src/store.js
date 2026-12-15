@@ -95,4 +95,25 @@ export async function saveCoinState(kv, state, kind = 'concept') {
   await kv.put(keys(kind).coin, JSON.stringify(state));
 }
 
+/* ─────────────── 概念版金币任务（Worker 接管）───────────────
+ * 独立 key：youth_coin_state —— 和音乐侧 coin_state 隔离，避免两套进度互相覆盖。
+ */
+const YOUTH_COIN_KEY = 'youth_coin_state';
+
+/** 读取概念版金币任务进度（当日） */
+export async function getYouthState(kv) {
+  const raw = await kv.get(YOUTH_COIN_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+/** 写入概念版金币任务进度（当日） */
+export async function saveYouthState(kv, state) {
+  await kv.put(YOUTH_COIN_KEY, JSON.stringify(state));
+}
+
 export { keys as storeKeys };

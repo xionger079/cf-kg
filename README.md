@@ -162,12 +162,21 @@ npx wrangler deploy --dry-run --outdir standalone
 
 ```jsonc
 // wrangler.jsonc
-"crons": ["10 17 * * *", "20 17 * * *", "40 18 * * *", "*/10 * * * *"]
-// 10 17  = 北京 01:10 → 概念版签到
-// 20 17  = 北京 01:20 → 豪华 VIP 5 档 + 金币批次 A
-// 40 18  = 北京 02:40 → 金币批次 B + 兑换
-// */10   = 每 10 分钟 → 宝箱 1105 + 餐补 1108（到点才领）
+"crons": ["10 17 * * *", "20 17 * * *", "40 18 * * *", "*/10 * * * *", "0 0 * * *"]
+// 10 17  = 北京 01:10 → 概念版 VIP 签到
+// 20 17  = 北京 01:20 → 豪华 VIP 5 档 + 音乐侧金币批次 A + 兑换
+// 40 18  = 北京 02:40 → 音乐侧金币批次 B + 兑换
+// */10   = 每 10 分钟 → 概念版金币续跑（签到/听歌上报/福利/翻倍链/宝箱 1105）
+//                       + 音乐侧宝箱 1105 / 餐补 1108 / 白天补兑（共用预算）
+// 0 0    = 北京 08:00 → 签到日报推送
 ```
+
+**概念版金币任务（`src/youth-task.js`）**：由 Worker 接管原 `scripts/kgcoin.py` 的流程
+（对齐 `--target 1w` 保守档：每日每号 1 万金币，`9×5 / 45×2 / 2022×1 / 1105×8 / 1107×3`，翻倍链最多 4 档）。
+进度存 KV `youth_coin_state`，跨天自动重置；每 10 分钟续跑，预算 26 个子请求，刷够即停。
+与音乐侧任务进度共享：**概念版先刷（北京 00:00 起）**，音乐侧 01:20 / 02:40 再吃剩余额度，
+两边金币各进各的钱包。手机「呆呆面板」上的 `KugouYouthCoin` 任务已禁用，避免重复抢任务。
+目标档位可用环境变量 `YOUTH_TARGET` 覆盖（`1w` / `10w` / `25w` 或具体数字）。
 
 改完重新部署生效。`npx wrangler triggers deploy` 可查看当前远端 cron。
 
@@ -189,6 +198,7 @@ npx wrangler deploy --dry-run --outdir standalone
 | `/api/qr?type=concept\|std` | POST | 生成二维码，返回 `{key, svg, type}` |
 | `/api/qr/status?key=&type=` | GET | 轮询扫码状态（0 过期 / 1 未扫 / 2 待确认 / 4 成功） |
 | `/api/checkin?type=concept\|std` | POST | 手动签到 / 领取，流式返回日志 |
+| `/api/youth/run?mode=main\|tick` | POST | 手动跑一轮概念版金币任务，流式返回日志（需密钥） |
 | `/api/state?type=concept\|std` | GET | 最近一次执行结果 JSON |
 | `/api/accounts?type=concept\|std` | GET | 账号列表（脱敏，不含 token） |
 | `/api/accounts?type=concept\|std` | DELETE | 删除账号，body `{"id": "<列表返回的 id>"}` |

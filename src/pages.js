@@ -151,7 +151,7 @@ export function statusPage({
         <td class="mono">${escapeHtml(r.nickname)}</td>
         <td class="mono">${r.conceptBalance == null ? '<span class="dash">—</span>' : fmtNum(r.conceptBalance)}<span class="unit">≈${((Number(r.conceptBalance) || 0) / 10000).toFixed(2)} 元</span></td>
         <td class="mono">${r.musicBalance == null ? '<span class="dash">—</span>' : fmtNum(r.musicBalance)}<span class="unit">≈${((Number(r.musicBalance) || 0) / 10000).toFixed(2)} 元</span></td>
-        <td class="mono gain">${r.coins ? `+${fmtNum(r.coins)}` : '<span class="dash">—</span>'}</td>
+        <td class="mono gain">${r.coins ? `+${fmtNum(r.coins)}` : '<span class="dash">—</span>'}${r.musicCoins ? `<span class="unit">音乐 +${fmtNum(r.musicCoins)}</span>` : ''}</td>
         <td>${progressBar(r.days || 0, 2)}</td>
         <td><span class="chip">宝箱 ${fmtNum(r.chest || 0)}</span><span class="chip">餐补 ${fmtNum(r.meals || 0)}</span></td>
         <td class="mono-sm dim">${escapeHtml(r.order || '—')}</td>
@@ -568,7 +568,7 @@ td.gain{color:#6ee7b7}
         </span>
         <div>
           <h2>金币任务</h2>
-          <div class="panel-meta">02:40 批量刷币 · 每 10 分钟宝箱 / 餐补 · 每日兑 2 天豪华 VIP</div>
+          <div class="panel-meta">每 10 分钟：概念版任务（00:00 起）+ 宝箱 1105 · 音乐侧 01:20 / 02:40 批次 · 每日兑 2 天豪华 VIP</div>
         </div>
       </div>
       <span class="badge cyan">FARM</span>
@@ -595,9 +595,10 @@ td.gain{color:#6ee7b7}
            </div>
            <p class="hint">
              两本账互不相通：<b>概念版金币</b>（手机概念版 APP 显示的那本，1 万 ≈ 1 元，可提现）与
-             <b>音乐金币</b>（Worker 实际在刷的那本，只能换豪华 VIP）。任务进度两边共享，所以会出现「任务已满但概念版余额不涨」。<br>
-             自动刷（音乐侧）：<b>签到</b> · <b>看视频 9</b> · <b>应用推广 45</b> · <b>新人 1109</b> · <b>抽奖 1107</b> · <b>宝箱 1105</b> · <b>餐补 1108</b> · 浏览类；
-             遇到任务上限自动停手。每日先兑 <b>3518</b>（5000 币），再兑 <b>3422 / 3408</b>（各 10000 币），够 2 天即止。
+             <b>音乐金币</b>（只能换豪华 VIP）。任务进度两边共享，Worker 让<b>概念版先刷</b>（每 10 分钟续跑，
+             签到 / 听歌上报 / 福利中心 / 翻倍链 / 宝箱 1105，刷够 1w 停手），剩余额度再由音乐侧
+             01:20 批次 A、02:40 批次 B、每 10 分钟宝箱 + 餐补继续吃，两边金币各进各的钱包。<br>
+             音乐侧每日先兑 <b>3518</b>（5000 币），再兑 <b>3422 / 3408</b>（各 10000 币），够 2 天即止。
            </p>`
     }
   </section>
