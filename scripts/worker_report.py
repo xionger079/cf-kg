@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""拉取 Cloudflare Worker 的签到状态，生成日报
+"""拉取 Cloudflare Worker 的签到状态，生成日报（与 Worker 内 runDailyReport 同口径）
+
+数据源（都是 Worker 只读接口，不再用 /api/svip/status 的实时进度）：
+    /api/state?type=concept  概念版 VIP 快照（date / results / summary）
+    /api/state?type=std      豪华 VIP 快照（date / results / summary）
+    /api/coin/status         今日金币进度（KV 快照）+ 两本账实时余额
+
+口径约定（与 src/index.js runDailyReport 对齐）：
+    - 每个板块标注数据日期（快照日期 / 实时），不再用今天日期盖住昨天的快照
+    - 逐账号列出，不再只取第一个账号
+    - 兑换天数按账号求和（原来取 max 会少算）
+    - 钱包余额同时列概念版与音乐两本账
 
 两种输出格式：
     md   —— markdown 文本（默认，标题左对齐，企业微信不支持居中）
@@ -19,7 +30,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 import urllib.request
 
@@ -35,63 +45,90 @@ def fetch(base, path):
         return json.loads(r.read().decode("utf-8", "replace") or "{}")
 
 
-def pick(seq, key, default=None):
-    """results 里取第一个账号的字段"""
-    try:
-        return seq[0].get(key, default)
-    except (IndexError, AttributeError, TypeError):
-        return default
-
-
 def collect(base):
     """抓三个接口，归一成一个字典；单个接口失败不影响其他部分"""
     data = {"date": "（无记录）", "errors": []}
 
-    # 概念版 VIP（/api/state 是 cron 写回的状态快照）
+    # 概念版 VIP（/api/state?type=concept 是 cron 写回的状态快照）
     try:
-        state = (fetch(base, "/api/state") or {}).get("state") or {}
-        data["date"] = state.get("date") or "（无记录）"
+        state = (fetch(base, "/api/state?type=concept") or {}).get("state") or {}
         summary = state.get("summary") or {}
-        total = summary.get("total", 0)
-        fail = summary.get("fail", 0)
+        total = int(summary.get("total") or 0)
+        fail = int(summary.get("fail") or 0)
         data["concept"] = {
+            "date": state.get("date") or "未知",
             "ok": total > 0 and fail == 0,
-            "detail": f"{summary.get('success', 0)} 成功 / {fail} 失败",
+            "success": int(summary.get("success") or 0),
+            "fail": fail,
+            "accounts": [
+                {
+                    "nickname": r.get("nickname") or "（未知账号）",
+                    "status": r.get("status") or "未知",
+                    "listen": r.get("listen") or "",
+                    "vipClaim": r.get("vipClaim") or "",
+                    "vipExpiry": r.get("vipExpiry") or "",
+                    "error": r.get("error") or "",
+                }
+                for r in (state.get("results") or [])
+            ],
         }
-        for line in state.get("logs") or []:
-            m = re.search(r"到期[:：]\s*([0-9-]+ [0-9:]+)", str(line))
-            if m:
-                data["concept"]["expire"] = m.group(1)
-                break
+        data["date"] = state.get("date") or data["date"]
     except Exception as exc:  # noqa: BLE001
         data["errors"].append(f"概念版 VIP 读取失败（{exc}）")
 
-    # 豪华 VIP
+    # 豪华 VIP（/api/state?type=std 快照，与 Worker 日报同源）
     try:
-        svip = fetch(base, "/api/svip/status")
-        results = svip.get("results") or []
-        done = pick(results, "done", 0) or 0
-        mx = pick(results, "max", 5) or 5
-        exchanged = bool(pick(results, "exchangeStatus", 0))
-        data["svip"] = {"done": done, "max": mx, "exchanged": exchanged}
+        state = (fetch(base, "/api/state?type=std") or {}).get("state") or {}
+        results = state.get("results") or []
+        data["svip"] = {
+            "date": state.get("date") or "未知",
+            "claimed": sum(1 for r in results if r.get("status") == "已领取"),
+            "failed": sum(1 for r in results if r.get("status") == "失败"),
+            "accounts": [
+                {
+                    "nickname": r.get("nickname") or "（未知账号）",
+                    "status": r.get("status") or "未知",
+                    "done": int(r.get("done") or 0),
+                    "max": int(r.get("max") or 5),
+                    "error": r.get("error") or "",
+                }
+                for r in results
+            ],
+        }
     except Exception as exc:  # noqa: BLE001
         data["errors"].append(f"豪华 VIP 读取失败（{exc}）")
 
-    # 金币
+    # 金币 + 宝箱/餐补 + 两本账余额
     try:
         coin = fetch(base, "/api/coin/status")
         results = coin.get("results") or []
         data["coin"] = {
-            "balance": pick(results, "balance", 0) or 0,
-            "today": pick(results, "todayCoins", 0) or 0,
-            "days": pick(results, "exchangeDays", 0) or 0,
-            "chest": pick(results, "chestTimes", 0) or 0,
-            "meals": pick(results, "mealTimes", 0) or 0,
+            "date": coin.get("date") or data["date"],
+            "today": sum(int(r.get("todayCoins") or 0) for r in results),
+            "days": sum(int(r.get("exchangeDays") or 0) for r in results),
+            "chest": sum(int(r.get("chestTimes") or 0) for r in results),
+            "meals": sum(int(r.get("mealTimes") or 0) for r in results),
+            "accounts": [
+                {
+                    "nickname": r.get("nickname") or "（未知账号）",
+                    "conceptBalance": r.get("conceptBalance"),
+                    "musicBalance": r.get("balance"),
+                    "today": int(r.get("todayCoins") or 0),
+                    "days": int(r.get("exchangeDays") or 0),
+                    "error": r.get("error") or "",
+                }
+                for r in results
+            ],
         }
+        data["date"] = coin.get("date") or data["date"]
     except Exception as exc:  # noqa: BLE001
         data["errors"].append(f"金币读取失败（{exc}）")
 
     return data
+
+
+def _num(v):
+    return "—" if v is None else str(v)
 
 
 def build_markdown(data, link=""):
@@ -100,23 +137,52 @@ def build_markdown(data, link=""):
     c = data.get("concept")
     if c:
         icon = "✅" if c["ok"] else "⚠️"
-        expire = f"（VIP 到期 {c['expire']}）" if c.get("expire") else ""
-        lines.append(f"**概念版 VIP**：{icon} {c['detail']}{expire}")
+        lines.append(f"**概念版 VIP**（快照 {c['date']}）：{icon} {c['success']} 成功 / {c['fail']} 失败")
+        for a in c["accounts"]:
+            parts = [a["status"]]
+            if a["listen"]:
+                parts.append(f"听歌 {a['listen']}")
+            if a["vipClaim"]:
+                parts.append(f"广告 {a['vipClaim']}")
+            if a["vipExpiry"]:
+                parts.append(f"到期 {a['vipExpiry']}")
+            if a["error"]:
+                parts.append(f"错误：{a['error']}")
+            lines.append(f"- {a['nickname']}：{'，'.join(parts)}")
 
     s = data.get("svip")
     if s:
-        tail = "，已兑换 1 天" if s["exchanged"] else "，今日未兑换"
-        lines.append(f"**豪华 VIP**：{s['done']}/{s['max']} 档{tail}")
+        icon = "⚠️" if s["failed"] else ("✅" if s["claimed"] else "ℹ️")
+        head = f"**豪华 VIP**（快照 {s['date']}）：{icon} {s['claimed']} 个已兑换 / {len(s['accounts'])} 个账号"
+        if s["failed"]:
+            head += f"，{s['failed']} 个失败"
+        lines.append(head)
+        for a in s["accounts"]:
+            tail = f"{a['status']} {a['done']}/{a['max']} 档"
+            if a["status"] == "已领取":
+                tail += "（兑换 1 天）"
+            if a["error"]:
+                tail += f"，{a['error']}"
+            lines.append(f"- {a['nickname']}：{tail}")
 
     k = data.get("coin")
     if k:
-        lines.append(f"**金币**：余额 {k['balance']}，今日 +{k['today']}，兑换 {k['days']} 天")
+        lines.append(f"**金币**（实时 {k['date']}）：今日 +{k['today']}，兑换 {k['days']} 天")
         lines.append(f"**宝箱/餐补**：开箱 {k['chest']} 次，餐补 {k['meals']} 次")
         if k["chest"] == 0 and k["today"] == 0:
             lines.append(
                 "⚠️ **异常**：今日开箱 0 次且金币无增长，"
                 "每 10 分钟的任务可能没在跑（去 Cloudflare 看 Worker 日志）"
             )
+        if k["accounts"]:
+            parts = []
+            for a in k["accounts"]:
+                cb = a["conceptBalance"]
+                parts.append(
+                    f"{a['nickname']} 概念 {_num(cb)}（≈{(float(cb or 0) / 10000):.2f} 元）"
+                    f"· 音乐 {_num(a['musicBalance'])}"
+                )
+            lines.append("**钱包余额**（实时）：" + "；".join(parts))
 
     for err in data.get("errors") or []:
         lines.append(f"❌ {err}")
@@ -133,17 +199,22 @@ def build_rows(data):
 
     c = data.get("concept")
     if c:
-        rows.append(("概念版 VIP", ("✅ " if c["ok"] else "⚠️ ") + c["detail"]))
+        rows.append(
+            ("概念版 VIP", ("✅ " if c["ok"] else "⚠️ ") + f"{c['success']} 成功 / {c['fail']} 失败")
+        )
 
     s = data.get("svip")
     if s:
-        tail = "，已兑换" if s["exchanged"] else ""
-        rows.append(("豪华 VIP", f"{s['done']}/{s['max']} 档{tail}"))
+        val = f"{s['claimed']} 个已兑换 / {len(s['accounts'])} 个账号"
+        if s["failed"]:
+            val += f"，{s['failed']} 失败"
+        rows.append(("豪华 VIP", val))
 
     k = data.get("coin")
     if k:
-        rows.append(("金币余额", str(k["balance"])))
-        rows.append(("今日金币", f"+{k['today']}"))
+        music = sum(int(a["musicBalance"] or 0) for a in k["accounts"])
+        rows.append(("金币余额(音乐)", str(music)))
+        rows.append(("今日金币", f"+{k['today']}，兑换 {k['days']} 天"))
         rows.append(("宝箱/餐补", f"{k['chest']} 次 / {k['meals']} 次"))
 
     if data.get("errors"):

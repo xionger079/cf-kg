@@ -196,6 +196,7 @@ npx wrangler deploy --dry-run --outdir standalone
 | `/api/coin/status` | GET | 只读查询金币余额、今日收益、兑换天数 |
 | `/api/auth` | GET | 校验请求头里的 `x-admin-key` 是否正确，返回 `{required, ok}` |
 | `/api/test-notify` | POST | 自检企业微信推送通道（需密钥） |
+| `/api/report` | POST | 手动补推签到日报（需密钥）；加 `?dry=1` 只返回正文不推送，用于核对 |
 | `/probe` | GET | `node:crypto` 可用性探针（md5 / aes / rsa） |
 
 > `type` 省略时默认 `concept`。二维码记录里会写入归属类型，用错 APP 扫另一张卡会提示「类型不匹配」，避免串号。

@@ -79,11 +79,11 @@ export default {
           return json({ ok: sent, configured: Boolean(String(env.WECOM_WEBHOOK || '').trim()) });
         }
         case '/api/report': {
-          // 手动补推日报（需管理密钥）—— cron 没赶上的时候用
+          // 手动补推日报（需管理密钥）—— cron 没赶上的时候用；?dry=1 只返回正文不推送
           if (request.method !== 'POST') return json({ ok: false, error: 'method not allowed' }, 405);
           const denyReport = adminGuard(request, env);
           if (denyReport) return denyReport;
-          const result = await runDailyReport(env);
+          const result = await runDailyReport(env, { dry: url.searchParams.get('dry') === '1' });
           return json(result);
         }
         case '/api/checkin': {
@@ -876,12 +876,21 @@ async function notifyWecom(env, title, content) {
 
 /**
  * 签到日报 —— 原 GitHub Actions notify.yml 负责，但 fork 仓库的 schedule 从未触发，
- * 搬进 Worker 用自己的 cron 推。数据全部读 KV 快照（零外部网络，稳健），
+ * 搬进 Worker 用自己的 cron 推。数据读 KV 快照（零外部网络，稳健），
  * 余额做 best-effort 实时查询，失败也不影响其余内容推送。
+ *
+ * 口径约定（避免「推送值与实际数据对不上」）：
+ *   - 每个板块都标注数据日期（快照日期 / 实时），不再用今天日期盖住昨天的快照；
+ *   - 概念版、豪华 VIP 逐账号列出，不再只取第一个账号；
+ *   - 金币状态先过 ensureCoinDay，跨天不会把昨天的进度当成今天；
+ *   - 兑换天数按账号求和（原来取 max 会少算）。
+ * opts.dry=true 时只生成正文不推送（供 /api/report?dry=1 自检）。
  */
-async function runDailyReport(env) {
+async function runDailyReport(env, opts = {}) {
+  const dry = Boolean(opts.dry);
+  const today = beijingDate();
   const lines = [];
-  lines.push(`**日期**：${beijingDate()}`);
+  lines.push(`**日期**：${today}`);
 
   // 概念版 VIP：cron 01:10 写回的状态快照
   try {
@@ -889,11 +898,19 @@ async function runDailyReport(env) {
     if (st?.summary) {
       const s = st.summary;
       const ok = (s.total || 0) > 0 && (s.fail || 0) === 0;
-      const expire = (st.results || []).map((r) => r.vipExpiry).find(Boolean);
       lines.push(
-        `**概念版 VIP**：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败` +
-        (expire ? `（到期 ${expire}）` : '')
+        `**概念版 VIP**（快照 ${st.date || '未知'}）：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败`
       );
+      for (const r of st.results || []) {
+        const parts = [
+          r.status || '未知',
+          r.listen ? `听歌 ${r.listen}` : '',
+          r.vipClaim ? `广告 ${r.vipClaim}` : '',
+          r.vipExpiry ? `到期 ${r.vipExpiry}` : '',
+          r.error ? `错误：${r.error}` : '',
+        ].filter(Boolean);
+        lines.push(`- ${r.nickname || '（未知账号）'}：${parts.join('，')}`);
+      }
     } else {
       lines.push('**概念版 VIP**：⚠️ 无状态快照');
     }
@@ -901,33 +918,56 @@ async function runDailyReport(env) {
     lines.push(`❌ 概念版 VIP 读取失败（${e?.message || e}）`);
   }
 
-  // 豪华 VIP + 金币：cron 01:20/02:40/每10分钟 写回的快照
+  // 豪华 VIP：cron 01:20 写回的状态快照（逐账号展示，失败账号不再被隐藏）
   const kind = await resolveListKind(env, 'std');
+  let svipDate = '';
+  let svipClaimed = 0;
   try {
     const st = await getState(env.KG_KV, kind);
-    const first = (st?.results || [])[0] || {};
-    const exchanged = (st?.results || []).some((r) => r.status === '已领取');
-    lines.push(
-      `**豪华 VIP**：${first.done || 0}/${first.max || 5} 档` +
-      (exchanged ? '，已兑换 1 天' : '，今日未兑换')
-    );
+    const results = st?.results || [];
+    svipDate = st?.date || '';
+    svipClaimed = results.filter((r) => r.status === '已领取').length;
+    const failed = results.filter((r) => r.status === '失败').length;
+    if (results.length) {
+      const icon = failed > 0 ? '⚠️' : svipClaimed > 0 ? '✅' : 'ℹ️';
+      lines.push(
+        `**豪华 VIP**（快照 ${svipDate || '未知'}）：${icon} ${svipClaimed} 个已兑换 / ${results.length} 个账号` +
+          (failed ? `，${failed} 个失败` : '')
+      );
+      for (const r of results) {
+        const tail =
+          `${r.status || '未知'} ${r.done || 0}/${r.max || 5} 档` +
+          (r.status === '已领取' ? '（兑换 1 天）' : '') +
+          (r.error ? `，${r.error}` : '');
+        lines.push(`- ${r.nickname || '（未知账号）'}：${tail}`);
+      }
+    } else {
+      lines.push(`**豪华 VIP**（快照 ${svipDate || '未知'}）：⚠️ 无状态快照`);
+    }
   } catch (e) {
     lines.push(`❌ 豪华 VIP 读取失败（${e?.message || e}）`);
   }
 
-  let todayCoins = 0;
-  let chest = 0;
-  let meals = 0;
-  let days = 0;
+  // 金币 + 宝箱/餐补：KV 里的当日进度，读前先 ensureCoinDay 防止跨天脏读
   try {
-    const cs = await getCoinState(env.KG_KV, kind);
+    const rawCs = await getCoinState(env.KG_KV, kind);
+    const csDate = rawCs?.date || '';
+    const stale = csDate !== today;
+    const cs = ensureCoinDay(rawCs, today);
+    let todayCoins = 0;
+    let chest = 0;
+    let meals = 0;
+    let coinDays = 0;
     for (const u of Object.values(cs?.users || {})) {
       todayCoins += Number(u.coins || 0);
       chest += Number(u.chest || 0);
       meals += Array.isArray(u.meals) ? u.meals.length : 0;
-      days = Math.max(days, Number(u.exchange?.days || 0));
+      coinDays += Number(u.exchange?.days || 0); // 按账号求和（svip 已兑换的天数也由 runExchange 记入这里）
     }
-    lines.push(`**金币**：今日 +${todayCoins}，兑换 ${days} 天`);
+    // 仅当 SVIP 快照与金币状态同为今天时才用已领取数兜底，避免跨天混算
+    const totalDays = !stale && svipDate === today ? Math.max(coinDays, svipClaimed) : coinDays;
+    const tag = stale ? `今日尚无记录，KV 快照为 ${csDate || '无'}` : `快照 ${today}`;
+    lines.push(`**金币**（${tag}）：今日 +${todayCoins}，兑换 ${totalDays} 天`);
     lines.push(`**宝箱/餐补**：开箱 ${chest} 次，餐补 ${meals} 次`);
     if (chest === 0 && todayCoins === 0) {
       lines.push('⚠️ **异常**：今日开箱 0 次且金币无增长，每 10 分钟的 cron 可能没在跑');
@@ -942,7 +982,7 @@ async function runDailyReport(env) {
     if (rows.length) {
       const fmt = (v) => (v == null ? '—' : String(v));
       lines.push(
-        '**钱包余额**：' +
+        '**钱包余额**（实时）：' +
           rows
             .map(
               (r) =>
@@ -960,10 +1000,11 @@ async function runDailyReport(env) {
   lines.push('');
   lines.push('控制台：http://kgcheckin.qfml671092945.workers.dev');
 
-  const sent = await notifyWecom(env, '酷狗 VIP 签到日报', lines.join('\n'));
-  console.log('[日报] 推送结果:', sent);
+  const sent = dry ? false : await notifyWecom(env, '酷狗 VIP 签到日报', lines.join('\n'));
+  if (!dry) console.log('[日报] 推送结果:', sent);
   return {
-    ok: sent,
+    ok: dry ? true : sent,
+    dry,
     configured: Boolean(String(env.WECOM_WEBHOOK || '').trim()),
     md: lines.join('\n'),
   };
