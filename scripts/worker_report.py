@@ -139,31 +139,41 @@ def build_markdown(data, link=""):
         icon = "✅" if c["ok"] else "⚠️"
         lines.append(f"**概念版 VIP**：{icon} {c['success']} 成功 / {c['fail']} 失败")
         for a in c["accounts"]:
-            parts = [a["status"]]
-            if a["listen"]:
-                parts.append(f"听歌 {a['listen']}")
-            if a["vipClaim"]:
-                parts.append(f"广告 {a['vipClaim']}")
+            abnormal = (
+                (a["status"] and a["status"] != "成功")
+                or (a["listen"] and a["listen"] != "成功")
+                or (a["vipClaim"] and a["vipClaim"] != "8/8")
+                or a["error"]
+            )
+            parts = []
+            if a["status"] and a["status"] != "成功":
+                parts.append(a["status"])
             if a["vipExpiry"]:
                 parts.append(f"到期 {a['vipExpiry']}")
-            if a["error"]:
-                parts.append(f"错误：{a['error']}")
-            lines.append(f"- {a['nickname']}：{'，'.join(parts)}")
+            if abnormal:
+                if a["listen"] and a["listen"] != "成功":
+                    parts.append(f"听歌 {a['listen']}")
+                if a["vipClaim"] and a["vipClaim"] != "8/8":
+                    parts.append(f"广告 {a['vipClaim']}")
+                if a["error"]:
+                    parts.append(f"错误：{a['error']}")
+            lines.append(f"- {a['nickname']}：{'，'.join(parts) or '成功'}")
 
     s = data.get("svip")
     if s:
         icon = "⚠️" if s["failed"] else ("✅" if s["claimed"] else "ℹ️")
-        head = f"**豪华 VIP**：{icon} {s['claimed']} 个已兑换 / {len(s['accounts'])} 个账号"
-        if s["failed"]:
-            head += f"，{s['failed']} 个失败"
-        lines.append(head)
+        lines.append(f"**豪华 VIP**：{icon} {s['claimed']}/{len(s['accounts'])} 已兑换")
         for a in s["accounts"]:
-            tail = f"{a['status']} {a['done']}/{a['max']} 档"
+            parts = [f"{a['done']}/{a['max']} 档"]
             if a["status"] == "已领取":
-                tail += "（兑换 1 天）"
-            if a["error"]:
-                tail += f"，{a['error']}"
-            lines.append(f"- {a['nickname']}：{tail}")
+                parts.append("已兑换 1 天")
+            elif a["status"] == "已领取过":
+                parts.append("已领过")
+            elif a["error"]:
+                parts.append(a["error"])
+            elif a["status"] and a["status"] != "成功":
+                parts.append(a["status"])
+            lines.append(f"- {a['nickname']}：{'，'.join(parts)}")
 
     k = data.get("coin")
     if k:
@@ -178,11 +188,14 @@ def build_markdown(data, link=""):
             parts = []
             for a in k["accounts"]:
                 cb = a["conceptBalance"]
-                parts.append(
-                    f"{a['nickname']} 概念 {_num(cb)}（≈{(float(cb or 0) / 10000):.2f} 元）"
-                    f"· 音乐 {_num(a['musicBalance'])}"
+                cbn = int(cb or 0)
+                concept = (
+                    f"{_num(cb)}（≈{(cbn / 10000):.2f} 元）" if cbn > 0 else _num(cb)
                 )
-            lines.append("**钱包余额**（实时）：" + "；".join(parts))
+                parts.append(
+                    f"{a['nickname']} 概念 {concept}{'' if cbn > 0 else ' '}· 可换金币 {_num(a['musicBalance'])}"
+                )
+            lines.append("**钱包余额**：" + "；".join(parts))
 
     for err in data.get("errors") or []:
         lines.append(f"❌ {err}")

@@ -902,14 +902,21 @@ async function runDailyReport(env, opts = {}) {
         `**概念版 VIP**：${ok ? '✅' : '⚠️'} ${s.success || 0} 成功 / ${s.fail || 0} 失败`
       );
       for (const r of st.results || []) {
-        const parts = [
-          r.status || '未知',
-          r.listen ? `听歌 ${r.listen}` : '',
-          r.vipClaim ? `广告 ${r.vipClaim}` : '',
-          r.vipExpiry ? `到期 ${r.vipExpiry}` : '',
-          r.error ? `错误：${r.error}` : '',
-        ].filter(Boolean);
-        lines.push(`- ${r.nickname || '（未知账号）'}：${parts.join('，')}`);
+        // 成功且领取完整的账号只留到期时间；有异常时才展开听歌/广告/错误，避免与标题的「X 成功 / Y 失败」重复
+        const abnormal =
+          (r.status && r.status !== '成功') ||
+          (r.listen && r.listen !== '成功') ||
+          (r.vipClaim && r.vipClaim !== '8/8') ||
+          r.error;
+        const parts = [];
+        if (r.status && r.status !== '成功') parts.push(r.status);
+        if (r.vipExpiry) parts.push(`到期 ${r.vipExpiry}`);
+        if (abnormal) {
+          if (r.listen && r.listen !== '成功') parts.push(`听歌 ${r.listen}`);
+          if (r.vipClaim && r.vipClaim !== '8/8') parts.push(`广告 ${r.vipClaim}`);
+          if (r.error) parts.push(`错误：${r.error}`);
+        }
+        lines.push(`- ${r.nickname || '（未知账号）'}：${parts.join('，') || '成功'}`);
       }
     } else {
       lines.push('**概念版 VIP**：⚠️ 无状态快照');
@@ -930,16 +937,14 @@ async function runDailyReport(env, opts = {}) {
     const failed = results.filter((r) => r.status === '失败').length;
     if (results.length) {
       const icon = failed > 0 ? '⚠️' : svipClaimed > 0 ? '✅' : 'ℹ️';
-      lines.push(
-        `**豪华 VIP**：${icon} ${svipClaimed} 个已兑换 / ${results.length} 个账号` +
-          (failed ? `，${failed} 个失败` : '')
-      );
+      lines.push(`**豪华 VIP**：${icon} ${svipClaimed}/${results.length} 已兑换`);
       for (const r of results) {
-        const tail =
-          `${r.status || '未知'} ${r.done || 0}/${r.max || 5} 档` +
-          (r.status === '已领取' ? '（兑换 1 天）' : '') +
-          (r.error ? `，${r.error}` : '');
-        lines.push(`- ${r.nickname || '（未知账号）'}：${tail}`);
+        const parts = [`${r.done || 0}/${r.max || 5} 档`];
+        if (r.status === '已领取') parts.push('已兑换 1 天');
+        else if (r.status === '已领取过') parts.push('已领过');
+        else if (r.error) parts.push(r.error);
+        else if (r.status && r.status !== '成功') parts.push(r.status);
+        lines.push(`- ${r.nickname || '（未知账号）'}：${parts.join('，')}`);
       }
     } else {
       lines.push('**豪华 VIP**：⚠️ 无状态快照');
@@ -982,14 +987,13 @@ async function runDailyReport(env, opts = {}) {
     if (rows.length) {
       const fmt = (v) => (v == null ? '—' : String(v));
       lines.push(
-        '**钱包余额**（实时）：' +
+        '**钱包余额**：' +
           rows
-            .map(
-              (r) =>
-                `${r.nickname} 概念 ${fmt(r.conceptBalance)}（≈${(
-                  (Number(r.conceptBalance) || 0) / 10000
-                ).toFixed(2)} 元）· 音乐 ${fmt(r.musicBalance)}`
-            )
+            .map((r) => {
+              const cb = Number(r.conceptBalance) || 0;
+              const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
+              return `${r.nickname} 概念 ${concept}${cb > 0 ? '' : ' '}· 可换金币 ${fmt(r.musicBalance)}`;
+            })
             .join('；')
       );
     }
