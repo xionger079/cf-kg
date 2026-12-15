@@ -986,19 +986,14 @@ async function runDailyReport(env, opts = {}) {
     const rows = await collectCoinRows(env);
     if (rows.length) {
       const fmt = (v) => (v == null ? '—' : String(v));
-      lines.push(
-        '**钱包余额**：' +
-          rows
-            .map((r) => {
-              const cb = Number(r.conceptBalance) || 0;
-              const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
-              return (
-                `${r.nickname} 概念 ${concept}${cb > 0 ? '' : ' '}· ` +
-                `可换金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`
-              );
-            })
-            .join('；')
-      );
+      lines.push('**钱包余额**：');
+      for (const r of rows) {
+        const cb = Number(r.conceptBalance) || 0;
+        const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
+        lines.push(`${r.nickname}：`);
+        lines.push(`概念 ${concept}`);
+        lines.push(`可换金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`);
+      }
     }
   } catch (e) {
     console.warn('日报余额读取跳过:', e?.message || e);

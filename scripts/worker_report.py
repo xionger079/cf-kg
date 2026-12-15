@@ -185,18 +185,14 @@ def build_markdown(data, link=""):
                 "每 10 分钟的任务可能没在跑（去 Cloudflare 看 Worker 日志）"
             )
         if k["accounts"]:
-            parts = []
+            lines.append("**钱包余额**：")
             for a in k["accounts"]:
                 cb = a["conceptBalance"]
                 cbn = int(cb or 0)
-                concept = (
-                    f"{_num(cb)}（≈{(cbn / 10000):.2f} 元）" if cbn > 0 else _num(cb)
-                )
-                parts.append(
-                    f"{a['nickname']} 概念 {concept}{'' if cbn > 0 else ' '}· "
-                    f"可换金币 {_num(a['musicBalance'])}（今日获得 {a['today']}）"
-                )
-            lines.append("**钱包余额**：" + "；".join(parts))
+                concept = f"{_num(cb)}（≈{(cbn / 10000):.2f} 元）" if cbn > 0 else _num(cb)
+                lines.append(f"{a['nickname']}：")
+                lines.append(f"概念 {concept}")
+                lines.append(f"可换金币 {_num(a['musicBalance'])}（今日获得 {a['today']}）")
 
     for err in data.get("errors") or []:
         lines.append(f"❌ {err}")
