@@ -115,6 +115,8 @@ def collect(base):
                     "musicBalance": r.get("balance"),
                     "today": int(r.get("todayCoins") or 0),
                     "days": int(r.get("exchangeDays") or 0),
+                    "chest": int(r.get("chestTimes") or 0),
+                    "meals": int(r.get("mealTimes") or 0),
                     "error": r.get("error") or "",
                 }
                 for r in results
@@ -149,7 +151,7 @@ def build_markdown(data, link=""):
             if a["status"] and a["status"] != "成功":
                 parts.append(a["status"])
             if a["vipExpiry"]:
-                parts.append(f"到期 {a['vipExpiry']}")
+                parts.append(f"到期 {a['vipExpiry'].split(' ')[0]}")
             if abnormal:
                 if a["listen"] and a["listen"] != "成功":
                     parts.append(f"听歌 {a['listen']}")
@@ -177,8 +179,13 @@ def build_markdown(data, link=""):
 
     k = data.get("coin")
     if k:
-        lines.append(f"**金币**：今日兑换 {k['days']} 天")
-        lines.append(f"**宝箱/餐补**：开箱 {k['chest']} 次，餐补 {k['meals']} 次")
+        lines.append("**金币任务**（豪华VIP金币）：")
+        if not k["accounts"]:
+            lines.append("今日暂无记录")
+        for a in k["accounts"]:
+            lines.append(
+                f"{a['nickname']}：兑换 {a['days']} 天，开箱 {a['chest']} 次，餐补 {a['meals']} 次"
+            )
         if k["chest"] == 0 and k["today"] == 0:
             lines.append(
                 "⚠️ **异常**：今日开箱 0 次且金币无增长，"
@@ -199,6 +206,7 @@ def build_markdown(data, link=""):
 
     if link:
         lines.append("")
+        lines.append("————————")
         lines.append(f"控制台：{link}")
     return "\n".join(lines)
 

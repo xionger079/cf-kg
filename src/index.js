@@ -910,7 +910,8 @@ async function runDailyReport(env, opts = {}) {
           r.error;
         const parts = [];
         if (r.status && r.status !== '成功') parts.push(r.status);
-        if (r.vipExpiry) parts.push(`到期 ${r.vipExpiry}`);
+        const expiry = String(r.vipExpiry || '').split(' ')[0]; // 只显示到日期，不展示具体时分秒
+        if (expiry) parts.push(`到期 ${expiry}`);
         if (abnormal) {
           if (r.listen && r.listen !== '成功') parts.push(`听歌 ${r.listen}`);
           if (r.vipClaim && r.vipClaim !== '8/8') parts.push(`广告 ${r.vipClaim}`);
@@ -929,11 +930,15 @@ async function runDailyReport(env, opts = {}) {
   const kind = await resolveListKind(env, 'std');
   let svipDate = '';
   let svipClaimed = 0;
+  const svipClaimedByNick = new Map();
   try {
     const st = await getState(env.KG_KV, kind);
     const results = st?.results || [];
     svipDate = st?.date || '';
     svipClaimed = results.filter((r) => r.status === '已领取').length;
+    for (const r of results) {
+      if (r.status === '已领取' && r.nickname) svipClaimedByNick.set(r.nickname, 1);
+    }
     const failed = results.filter((r) => r.status === '失败').length;
     if (results.length) {
       const icon = failed > 0 ? '⚠️' : svipClaimed > 0 ? '✅' : 'ℹ️';
@@ -953,27 +958,44 @@ async function runDailyReport(env, opts = {}) {
     lines.push(`❌ 豪华 VIP 读取失败（${e?.message || e}）`);
   }
 
-  // 金币 + 宝箱/餐补：KV 里的当日进度，读前先 ensureCoinDay 防止跨天脏读
+  // 金币任务（豪华VIP金币）+ 宝箱/餐补：KV 里的当日进度，逐账号展示；读前先 ensureCoinDay 防止跨天脏读
   try {
-    const rawCs = await getCoinState(env.KG_KV, kind);
+    const [rawCs, conceptUsers, stdUsers] = await Promise.all([
+      getCoinState(env.KG_KV, kind),
+      getUsers(env.KG_KV, 'concept'),
+      getUsers(env.KG_KV, 'std'),
+    ]);
+    const nameOf = new Map();
+    for (const u of [...conceptUsers, ...stdUsers]) {
+      const id = String(u.userid);
+      if (!nameOf.has(id)) nameOf.set(id, u.nickname ? maskDisplayName(u.nickname) : maskIdentifier(id));
+    }
     const csDate = rawCs?.date || '';
     const stale = csDate !== today;
     const cs = ensureCoinDay(rawCs, today);
     let todayCoins = 0;
     let chest = 0;
     let meals = 0;
-    let coinDays = 0;
-    for (const u of Object.values(cs?.users || {})) {
-      todayCoins += Number(u.coins || 0);
-      chest += Number(u.chest || 0);
-      meals += Array.isArray(u.meals) ? u.meals.length : 0;
-      coinDays += Number(u.exchange?.days || 0); // 按账号求和（svip 已兑换的天数也由 runExchange 记入这里）
+    lines.push(
+      stale
+        ? `**金币任务**（今日尚无记录，KV 快照为 ${csDate || '无'}）：`
+        : '**金币任务**（豪华VIP金币）：'
+    );
+    const entries = Object.entries(cs?.users || {});
+    if (!entries.length) lines.push('今日暂无记录');
+    for (const [uid, u] of entries) {
+      const nick = nameOf.get(uid) || maskIdentifier(uid);
+      const coins = Number(u.coins || 0);
+      const c = Number(u.chest || 0);
+      const m = Array.isArray(u.meals) ? u.meals.length : 0;
+      let d = Number(u.exchange?.days || 0);
+      // SVIP 快照与金币状态同为今天时，用已领取数兜底（防止 runExchange 没来得及记入）
+      if (!stale && svipDate === today) d = Math.max(d, svipClaimedByNick.get(nick) || 0);
+      todayCoins += coins;
+      chest += c;
+      meals += m;
+      lines.push(`${nick}：兑换 ${d} 天，开箱 ${c} 次，餐补 ${m} 次`);
     }
-    // 仅当 SVIP 快照与金币状态同为今天时才用已领取数兜底，避免跨天混算
-    const totalDays = !stale && svipDate === today ? Math.max(coinDays, svipClaimed) : coinDays;
-    const head = stale ? `**金币**（今日尚无记录，KV 快照为 ${csDate || '无'}）：` : '**金币**：';
-    lines.push(`${head}今日兑换 ${totalDays} 天`);
-    lines.push(`**宝箱/餐补**：开箱 ${chest} 次，餐补 ${meals} 次`);
     if (chest === 0 && todayCoins === 0) {
       lines.push('⚠️ **异常**：今日开箱 0 次且金币无增长，每 10 分钟的 cron 可能没在跑');
     }
@@ -999,7 +1021,9 @@ async function runDailyReport(env, opts = {}) {
     console.warn('日报余额读取跳过:', e?.message || e);
   }
 
+  // 控制台地址单独成段，用分隔线隔开（企业微信会折叠普通空行）
   lines.push('');
+  lines.push('————————');
   lines.push('控制台：http://kgcheckin.qfml671092945.workers.dev');
 
   const sent = dry ? false : await notifyWecom(env, '酷狗 VIP 签到日报', lines.join('\n'));
