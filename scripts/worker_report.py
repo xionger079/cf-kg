@@ -177,7 +177,7 @@ def build_markdown(data, link=""):
 
     k = data.get("coin")
     if k:
-        lines.append(f"**金币**：今日 +{k['today']}，兑换 {k['days']} 天")
+        lines.append(f"**金币**：今日兑换 {k['days']} 天")
         lines.append(f"**宝箱/餐补**：开箱 {k['chest']} 次，餐补 {k['meals']} 次")
         if k["chest"] == 0 and k["today"] == 0:
             lines.append(
@@ -193,7 +193,8 @@ def build_markdown(data, link=""):
                     f"{_num(cb)}（≈{(cbn / 10000):.2f} 元）" if cbn > 0 else _num(cb)
                 )
                 parts.append(
-                    f"{a['nickname']} 概念 {concept}{'' if cbn > 0 else ' '}· 可换金币 {_num(a['musicBalance'])}"
+                    f"{a['nickname']} 概念 {concept}{'' if cbn > 0 else ' '}· "
+                    f"可换金币 {_num(a['musicBalance'])}（今日获得 {a['today']}）"
                 )
             lines.append("**钱包余额**：" + "；".join(parts))
 

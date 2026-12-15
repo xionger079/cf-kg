@@ -972,7 +972,7 @@ async function runDailyReport(env, opts = {}) {
     // 仅当 SVIP 快照与金币状态同为今天时才用已领取数兜底，避免跨天混算
     const totalDays = !stale && svipDate === today ? Math.max(coinDays, svipClaimed) : coinDays;
     const head = stale ? `**金币**（今日尚无记录，KV 快照为 ${csDate || '无'}）：` : '**金币**：';
-    lines.push(`${head}今日 +${todayCoins}，兑换 ${totalDays} 天`);
+    lines.push(`${head}今日兑换 ${totalDays} 天`);
     lines.push(`**宝箱/餐补**：开箱 ${chest} 次，餐补 ${meals} 次`);
     if (chest === 0 && todayCoins === 0) {
       lines.push('⚠️ **异常**：今日开箱 0 次且金币无增长，每 10 分钟的 cron 可能没在跑');
@@ -992,7 +992,10 @@ async function runDailyReport(env, opts = {}) {
             .map((r) => {
               const cb = Number(r.conceptBalance) || 0;
               const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
-              return `${r.nickname} 概念 ${concept}${cb > 0 ? '' : ' '}· 可换金币 ${fmt(r.musicBalance)}`;
+              return (
+                `${r.nickname} 概念 ${concept}${cb > 0 ? '' : ' '}· ` +
+                `可换金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`
+              );
             })
             .join('；')
       );
