@@ -191,8 +191,8 @@ def build_markdown(data, link=""):
                 cbn = int(cb or 0)
                 concept = f"{_num(cb)}（≈{(cbn / 10000):.2f} 元）" if cbn > 0 else _num(cb)
                 lines.append(f"{a['nickname']}：")
-                lines.append(f"概念 {concept}")
-                lines.append(f"可换金币 {_num(a['musicBalance'])}（今日获得 {a['today']}）")
+                lines.append(f"概念版金币 {concept}")
+                lines.append(f"豪华VIP金币 {_num(a['musicBalance'])}（今日获得 {a['today']}）")
 
     for err in data.get("errors") or []:
         lines.append(f"❌ {err}")

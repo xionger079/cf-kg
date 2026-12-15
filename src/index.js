@@ -991,8 +991,8 @@ async function runDailyReport(env, opts = {}) {
         const cb = Number(r.conceptBalance) || 0;
         const concept = cb > 0 ? `${fmt(r.conceptBalance)}（≈${(cb / 10000).toFixed(2)} 元）` : fmt(r.conceptBalance);
         lines.push(`${r.nickname}：`);
-        lines.push(`概念 ${concept}`);
-        lines.push(`可换金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`);
+        lines.push(`概念版金币 ${concept}`);
+        lines.push(`豪华VIP金币 ${fmt(r.musicBalance)}（今日获得 ${Number(r.coins) || 0}）`);
       }
     }
   } catch (e) {
